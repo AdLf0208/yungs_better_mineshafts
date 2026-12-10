@@ -10,8 +10,7 @@
 //! | upstream `682a598` | `module/ConfigModule.java` | `minY -55`, `maxY 30`, the spawn rates below |
 //! | jar | `data/bettermineshafts/worldgen/structure/mineshaft_oak.json` | the oak palette, `replacementRate 0.6`, `legVariant edge`, `vineChance 0.1`, `gravelPileChance 0.1` |
 //!
-//! The notes record what is *not* here (intersections, ore deposits, zombie-villager rooms,
-//! the terrain-driven surface tunnel, minecarts, biome decorations).
+//! The notes record what is *not* here (minecarts, biome decorations).
 //!
 //! ## Upstream defect fixed here
 //!
@@ -103,6 +102,28 @@ pub const ROOM_DIMS: [i32; 3] = [10, 5, 5];
 pub const SIDE_ROOM_DUNGEON_DIMS: [i32; 3] = [9, 4, 9];
 /// `VerticalEntrance.SHAFT_LOCAL_XZ_START..=END` is 22..=26 in a 49-wide bounds: a 5×5 shaft.
 pub const SHAFT_DIMS: [i32; 3] = [5, 5, 5];
+/// `VerticalEntrance.determineDirection:335-336`: the surface ring is sampled in radii of
+/// eight blocks, three radii out — distances 2..=25 from the shaft centre along each
+/// cardinal ray (the first tier starts two blocks out, at the shaft's edge column).
+pub const SURFACE_TUNNEL_RADIUS: i32 = 8;
+/// `determineDirection:336` (`maxRadialDist`): three eight-block radii per ray.
+pub const SURFACE_TUNNEL_MAX_RADIAL: usize = 3;
+/// Sampled columns per ray: `SURFACE_TUNNEL_MAX_RADIAL × SURFACE_TUNNEL_RADIUS` (24).
+pub const SURFACE_TUNNEL_RAY_STEPS: usize = 24;
+/// `determineDirection:324`: "Require surface opening to be above sea level" — a shaft whose
+/// lowest 5×5 surface is below 60 (or never resolved) gets no surface tunnel.
+pub const SURFACE_TUNNEL_MIN_SURFACE: i32 = 60;
+/// The ray order upstream checks (`Direction.values()` minus `UP`/`DOWN`:
+/// `VerticalEntrance.java:340-341`), reached tier by tier, so within a tier north is
+/// checked over its whole radius before south, west or east is looked at.
+pub const SURFACE_TUNNEL_DIRECTIONS: [Facing; 4] =
+    [Facing::North, Facing::South, Facing::West, Facing::East];
+/// The surface tunnel's cross-section (`generateSurfaceTunnel:212`): five wide (the shaft's
+/// width) and five high — a floor row and a three-high interior under a top row, from
+/// `tunnelFloorAltitude` (`ceilingHeight - 4`, `determineDirection:352`) to `+4`. The
+/// length along its facing is the choice's, so [`PieceSpec::dims`] reads it from the box.
+pub const SURFACE_TUNNEL_WIDTH: i32 = 5;
+pub const SURFACE_TUNNEL_HEIGHT: i32 = 5;
 /// `BetterMineshaftGenerator.generateAndAddBigTunnelPiece`: `chainLength > 3` stops the corridor.
 pub const MAX_CORRIDOR_DEPTH: i32 = 3;
 /// The most pieces one start may emit. A start is meant to be a mine, not a level: the main
@@ -110,9 +131,10 @@ pub const MAX_CORRIDOR_DEPTH: i32 = 3;
 /// this budget so a single `/place` cannot walk an unbounded piece tree. The budget is the worst
 /// legitimate assembly the loops below can emit — one entrance, four corridor segments
 /// (`depth` 0..=`MAX_CORRIDOR_DEPTH`), a nine-segment branch and one room hanging off each,
-/// plus one side-room dungeon below each such room —
+/// plus one side-room dungeon below each such room and the one surface tunnel out of
+/// the shaft's top —
 /// so it bounds a `/place` without ever truncating a start upstream could generate.
-pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4 + 4;
+pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4 + 4 + 1;
 /// The straight run of a branch corridor, in segments: upstream's
 /// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
 /// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
@@ -300,6 +322,12 @@ pub struct Box3 {
 /// is at most the corridor's 24; a corrupt or crafted world otherwise makes the
 /// generator iterate an attacker-sized range.
 pub const MAX_SAVED_SPAN: i32 = 64;
+/// The largest height a saved *entrance* box may have: a shaft runs from its floor
+/// to two below the surface, which in this level is up to 384 blocks — past
+/// [`MAX_SAVED_SPAN`] on the Y axis alone. The cap stays far above any level the
+/// game builds, so a crafted box still refuses; the entrance's other axes remain
+/// bounded by [`MAX_SAVED_SPAN`].
+pub const MAX_SAVED_ENTRANCE_HEIGHT: i32 = 512;
 
 impl Box3 {
     pub fn new(min: [i32; 3], max: [i32; 3]) -> Self {
@@ -364,6 +392,10 @@ pub enum PieceKind {
     Room,
     /// The 9×4×9 dungeon spawned below a workstation room (`SideRoomDungeon`).
     SideRoomDungeon,
+    /// The terrain-driven surface tunnel out of the shaft's top (`VerticalEntrance`'s
+    /// `generateSurfaceTunnel`): five wide, five high, as long as the drop-off the
+    /// ring sampling found. Its writer lives in `pieces::write_surface_tunnel`.
+    SurfaceTunnel,
 }
 
 impl PieceKind {
@@ -380,6 +412,7 @@ impl PieceKind {
             Self::ZombieVillagerRoom => "zombie_room",
             Self::Room => "room",
             Self::SideRoomDungeon => "side_room_dungeon",
+            Self::SurfaceTunnel => "surface_tunnel",
         }
     }
 
@@ -396,6 +429,7 @@ impl PieceKind {
             "zombie_room" => Some(Self::ZombieVillagerRoom),
             "room" => Some(Self::Room),
             "side_room_dungeon" => Some(Self::SideRoomDungeon),
+            "surface_tunnel" => Some(Self::SurfaceTunnel),
             _ => None,
         }
     }
@@ -594,6 +628,13 @@ pub struct PieceSpec {
     /// on every other kind, and on a room tag saved before the dungeon kind
     /// existed (no `hasDownstairs` field).
     pub downstairs: bool,
+    /// Entrances only: the direction the surface tunnel leaves the shaft by
+    /// (upstream's `tunnelDir`, `VerticalEntrance.java:71`), so the entrance's own
+    /// writer carves the opening in that wall at the tunnel's band. `None` when no
+    /// tunnel was chosen — and on a saved entrance from before the tunnel kind
+    /// existed (no `tunnel` field). The tunnel piece itself carries the length in
+    /// its bounds; the entrance needs only the way out.
+    pub tunnel: Option<Facing>,
 }
 
 impl PieceSpec {
@@ -636,6 +677,14 @@ impl PieceSpec {
             PieceKind::ZombieVillagerRoom => ZOMBIE_ROOM_DIMS,
             PieceKind::Room => ROOM_DIMS,
             PieceKind::SideRoomDungeon => SIDE_ROOM_DUNGEON_DIMS,
+            // The tunnel's length is the choice upstream made, read off its own box
+            // along its facing axis (a saved tunnel keeps the length it was
+            // generated with).
+            PieceKind::SurfaceTunnel => [
+                SURFACE_TUNNEL_WIDTH,
+                SURFACE_TUNNEL_HEIGHT,
+                self.bounds.span()[self.facing.axis()].max(1),
+            ],
         };
         let height = if self.kind == PieceKind::Entrance {
             self.bounds.span()[1].max(height)
@@ -695,10 +744,10 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0)`.
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 0)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {}, tunnels {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -711,6 +760,7 @@ impl Assembly {
             self.count(PieceKind::OreDeposit),
             self.count(PieceKind::ZombieVillagerRoom),
             self.count(PieceKind::SideRoomDungeon),
+            self.count(PieceKind::SurfaceTunnel),
         );
         if self.truncated {
             text.push_str(", truncated by the budget");
@@ -730,6 +780,10 @@ pub struct LayoutRequest {
     pub floor_y: i32,
     /// The first free height above the chunk's centre column.
     pub surface_y: i32,
+    /// The surface ring around the shaft ([`SurfaceRing`]): the samples
+    /// `determine_surface_tunnel` chooses the surface tunnel's direction and length
+    /// from. `surface_y` is the ring's own 5×5 minimum, as upstream's ceiling is.
+    pub surface_ring: SurfaceRing,
     pub facing: Facing,
     pub world_min_y: i32,
     pub world_max_y: i32,
@@ -745,6 +799,7 @@ impl LayoutRequest {
             chunk: PROBE_CHUNK,
             floor_y: PROBE_FLOOR_Y,
             surface_y: PROBE_SURFACE_Y,
+            surface_ring: SurfaceRing::flat(PROBE_SURFACE_Y),
             facing: Facing::South,
             world_min_y: -64,
             world_max_y: 320,
@@ -778,6 +833,101 @@ pub fn shaft_ceiling(surface_y: i32, world_max_y: i32) -> i32 {
 /// A shaft must clear four blocks of climb, the ladder's length plus the doorway.
 pub fn shaft_fits(floor_y: i32, ceiling_y: i32) -> bool {
     ceiling_y - floor_y >= 4
+}
+
+/// The surface heights sampled around a shaft for the surface-tunnel choice:
+/// `rays[direction][step]` is the surface height at distance `step + 2` from the shaft
+/// centre along that direction, in [`SURFACE_TUNNEL_DIRECTIONS`] order. The glue samples
+/// these with `GenerationContext::base_height` (the pin's heightmap surface) and hands
+/// them over; the layout only ever reads the ring, which is what makes the choice
+/// testable with a stubbed ring and no game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceRing {
+    pub rays: [[i32; SURFACE_TUNNEL_RAY_STEPS]; 4],
+}
+
+impl SurfaceRing {
+    /// A ring whose every sample is `height` — flat terrain, which never drops to a
+    /// tunnel floor, so no tunnel is chosen. This is the probe's and most tests' ring.
+    pub fn flat(height: i32) -> Self {
+        Self {
+            rays: [[height; SURFACE_TUNNEL_RAY_STEPS]; 4],
+        }
+    }
+
+    /// The sample `distance` blocks from the shaft centre along `facing` (distance 2 is
+    /// the shaft's edge column, the first sample upstream reads).
+    pub fn at(&self, facing: Facing, distance: i32) -> i32 {
+        let direction = SURFACE_TUNNEL_DIRECTIONS
+            .iter()
+            .position(|candidate| *candidate == facing)
+            .unwrap_or(0);
+        let step = (distance - 2).clamp(0, SURFACE_TUNNEL_RAY_STEPS as i32 - 1) as usize;
+        self.rays[direction][step]
+    }
+}
+
+/// The surface tunnel's choice (`VerticalEntrance.determineDirection:300-361`): the
+/// direction whose terrain first drops to the tunnel floor, and the length upstream
+/// records for it (`tunnelLength`, the step index `i` at which the drop was found —
+/// the tunnel's far face sits `length + 2` blocks from the shaft centre).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TunnelChoice {
+    pub facing: Facing,
+    pub length: i32,
+}
+
+/// `VerticalEntrance.determineDirection` over a sampled ring: refuse when the shaft's
+/// own surface is below [`SURFACE_TUNNEL_MIN_SURFACE`] or never resolved
+/// (`surface_y == world_max_y - 1`, upstream's untouched sentinel `:324`), then walk
+/// tier by tier — three radii of eight, directions in [`SURFACE_TUNNEL_DIRECTIONS`]
+/// order — and take the first column whose surface is at or below the tunnel floor
+/// (`ceilingHeight - 4`, `:327,349`) and above 1 (`:349`). `surface_y` is the lowest
+/// sample over the shaft's 5×5, as upstream's `minSurfaceHeight` (`:304-321`).
+pub fn determine_surface_tunnel(
+    surface_y: i32,
+    world_max_y: i32,
+    ring: &SurfaceRing,
+) -> Option<TunnelChoice> {
+    if surface_y < SURFACE_TUNNEL_MIN_SURFACE || surface_y == world_max_y - 1 {
+        return None;
+    }
+    let tunnel_floor = shaft_ceiling(surface_y, world_max_y) - 4;
+    for tier in 0..SURFACE_TUNNEL_MAX_RADIAL {
+        for (direction, facing) in SURFACE_TUNNEL_DIRECTIONS.iter().enumerate() {
+            for step_in_tier in 0..SURFACE_TUNNEL_RADIUS {
+                let index = tier * SURFACE_TUNNEL_RADIUS as usize + step_in_tier as usize;
+                let surface = ring.rays[direction][index];
+                if surface > 1 && surface <= tunnel_floor {
+                    return Some(TunnelChoice {
+                        facing: *facing,
+                        length: index as i32,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The bounds of the surface tunnel a choice carves: five wide on the shaft's centre
+/// line, five high with its floor at `ceiling_y - 4` (the top four layers of the shaft,
+/// `determineDirection:326-327,352`), starting one block past the shaft's wall — the
+/// wall column itself belongs to the entrance, which carves the opening in it — and
+/// running to `length + 2` blocks from the centre, the column where upstream found
+/// the drop (`tunnelLength = i` at distance `i + 2`, `:353`).
+pub fn surface_tunnel_box(start: [i32; 3], ceiling_y: i32, choice: TunnelChoice) -> Box3 {
+    let step = choice.facing.step();
+    let near = [
+        start[0] + step[0] * 3,
+        ceiling_y - 4,
+        start[2] + step[2] * 3,
+    ];
+    piece_box(
+        near,
+        choice.facing,
+        [SURFACE_TUNNEL_WIDTH, SURFACE_TUNNEL_HEIGHT, choice.length],
+    )
 }
 
 /// The bounds a piece with `dims` (secondary × height × length) occupies when its near face is at
@@ -893,8 +1043,50 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         turn: None,
         ore: None,
         downstairs: false,
+        tunnel: None,
     };
-    push(&mut assembly, entrance, request.budget);
+    // The budget was refused below 2 above and the assembly is empty, so the
+    // entrance always lands at index 0.
+    let entrance_index = push(&mut assembly, entrance, request.budget).unwrap_or(0);
+
+    // The surface tunnel (`VerticalEntrance.determineDirection:300-361`): the ring
+    // sampled around this shaft chooses a direction and a length — the first
+    // column in tier order whose surface drops to the tunnel floor — and the
+    // tunnel carves out of the shaft's top four layers toward it. Upstream decides
+    // this in the entrance's `postProcess`, over a 49-wide bounds; the port samples
+    // the ring at generation time (the glue's `base_height` reads) and emits the
+    // tunnel as its own piece beside the entrance, which saves the facing and
+    // carves the mouth. A choice at length 0 puts the drop-off on the shaft's own
+    // edge column, where there is no block past the wall to carve, so it emits
+    // nothing. Only a placed tunnel sets the entrance's `tunnel`, as upstream's
+    // `hasTunnel` gates the carve (`:118-123`).
+    if let Some(choice) = determine_surface_tunnel(
+        request.surface_y,
+        request.world_max_y,
+        &request.surface_ring,
+    ) && choice.length >= 1
+    {
+        let bounds = surface_tunnel_box(start, ceiling_y, choice);
+        if bounds.min[1] >= request.world_min_y && bounds.max[1] < request.world_max_y {
+            let tunnel = PieceSpec {
+                kind: PieceKind::SurfaceTunnel,
+                bounds,
+                facing: choice.facing,
+                depth: -1,
+                openings: Vec::new(),
+                leg_variant: request.leg_variant,
+                turn: None,
+                ore: None,
+                downstairs: false,
+                tunnel: None,
+            };
+            if push(&mut assembly, tunnel, request.budget).is_some()
+                && let Some(entrance) = assembly.pieces.get_mut(entrance_index)
+            {
+                entrance.tunnel = Some(choice.facing);
+            }
+        }
+    }
 
     // The corridor starts three blocks off the shaft's centre, as upstream places it, and runs in
     // the same direction; each segment's far face is the next segment's near face.
@@ -920,6 +1112,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             turn: None,
             ore: None,
             downstairs: false,
+            tunnel: None,
         };
         let Some(corridor_index) = push(&mut assembly, corridor, request.budget) else {
             break;
@@ -1079,6 +1272,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     turn: turn_direction,
                     ore: None,
                     downstairs: false,
+                    tunnel: None,
                 };
                 let Some(piece_index) = push(&mut assembly, branch, request.budget) else {
                     // A colliding or unfunded segment spawns nothing, as
@@ -1169,6 +1363,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 turn: None,
                 ore: None,
                 downstairs: false,
+                tunnel: None,
             };
             let room_index = push(&mut assembly, room, request.budget);
             // `SideRoom.addChildren:73-96`: a placed room rolls
@@ -1189,6 +1384,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     turn: None,
                     ore: None,
                     downstairs: false,
+                    tunnel: None,
                 };
                 if push(&mut assembly, dungeon, request.budget).is_some()
                     && let Some(room) = assembly.pieces.get_mut(room_index)
@@ -1828,6 +2024,7 @@ mod tests {
             chunk: [0, 0],
             floor_y: -20,
             surface_y: 64,
+            surface_ring: SurfaceRing::flat(64),
             facing,
             world_min_y: -64,
             world_max_y: 320,
@@ -1851,7 +2048,7 @@ mod tests {
         assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 1);
         assert_eq!(
             assembly.summary(),
-            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1)"
+            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -2086,7 +2283,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -3061,6 +3258,165 @@ mod tests {
         assert!(
             !Box3::new([0, 0, 0], [1_000_000, 0, 0]).is_plausible(),
             "an attacker-sized axis"
+        );
+    }
+
+    /// A ring over flat 64 terrain with one column dropped to 40 at `distance` along
+    /// `dir` — a cliff face the tunnel choice should find (the tunnel floor over a
+    /// surface of 64 is `shaft_ceiling(64) - 4 = 58`, and 40 is well below it).
+    fn ring_with_cliff(dir: Facing, distance: i32) -> SurfaceRing {
+        let mut ring = SurfaceRing::flat(64);
+        let direction = SURFACE_TUNNEL_DIRECTIONS
+            .into_iter()
+            .position(|candidate| candidate == dir)
+            .expect("the direction is in the ring order");
+        ring.rays[direction][(distance - 2) as usize] = 40;
+        ring
+    }
+
+    #[test]
+    fn a_seed_sweep_with_a_stubbed_ring_finds_a_tunnel_leaving_the_shaft_along_the_chosen_direction()
+     {
+        // The brief's assertion shape: sweep seeds over `assemble` with a stubbed
+        // height ring (the cliff direction and distance cycle with the seed) and
+        // demand a tunnel segment leaving the shaft along the chosen direction,
+        // contiguous with the entrance box, in the shaft's top four layers.
+        let mut found = 0_usize;
+        for seed in 0..40_i64 {
+            let dir = SURFACE_TUNNEL_DIRECTIONS[(seed as usize) % 4];
+            let distance = 5 + (seed % 9) as i32;
+            let mut random = VanillaRandom::new(0);
+            random.set_large_feature_seed(seed, 0, 0);
+            let facing = random.facing();
+            let request = LayoutRequest {
+                surface_ring: ring_with_cliff(dir, distance),
+                facing,
+                ..request(facing)
+            };
+            let assembly = assemble(&mut random, &request);
+            let Some(tunnel) = assembly
+                .pieces
+                .iter()
+                .find(|piece| piece.kind == PieceKind::SurfaceTunnel)
+            else {
+                continue;
+            };
+            found += 1;
+            let entrance = &assembly.pieces[0];
+            assert_eq!(entrance.kind, PieceKind::Entrance);
+            assert_eq!(
+                entrance.tunnel,
+                Some(dir),
+                "seed {seed}: the entrance must name the way out it carves"
+            );
+            assert_eq!(tunnel.facing, dir, "seed {seed}");
+            let axis = dir.axis();
+            let step = dir.step();
+            // Contiguous with the entrance box: one block past its face along the
+            // tunnel axis, centred on the shaft along the other axis.
+            let (near_face, far_face) = if step[axis] > 0 {
+                (tunnel.bounds.min[axis], tunnel.bounds.max[axis])
+            } else {
+                (tunnel.bounds.max[axis], tunnel.bounds.min[axis])
+            };
+            let entrance_face = if step[axis] > 0 {
+                entrance.bounds.max[axis]
+            } else {
+                entrance.bounds.min[axis]
+            };
+            assert_eq!(
+                near_face,
+                entrance_face + step[axis],
+                "seed {seed}: the tunnel starts one past the shaft wall"
+            );
+            assert_eq!(
+                (far_face - assembly.start[axis]) * step[axis],
+                distance,
+                "seed {seed}: the tunnel ends at the sampled drop-off column"
+            );
+            let secondary = if axis == 0 { 2 } else { 0 };
+            assert_eq!(
+                tunnel.bounds.min[secondary], entrance.bounds.min[secondary],
+                "seed {seed}: the tunnel is centred on the shaft"
+            );
+            assert_eq!(
+                tunnel.bounds.max[secondary], entrance.bounds.max[secondary],
+                "seed {seed}: the tunnel is the shaft's width"
+            );
+            // The tunnel floor is the shaft ceiling's fourth layer down
+            // (`determineDirection:327,352`): surface 64 -> ceiling 62 -> floor 58.
+            assert_eq!(tunnel.bounds.min[1], 58, "seed {seed}");
+            assert_eq!(tunnel.bounds.max[1], 62, "seed {seed}");
+            check_boxes(&assembly);
+        }
+        assert_eq!(
+            found, 40,
+            "no seed in 0..40 with a stubbed ring placed a surface tunnel leaving \
+             the shaft along the chosen direction (found {found})"
+        );
+    }
+
+    #[test]
+    fn the_tunnel_choice_walks_tier_by_tier_in_upstream_direction_order() {
+        // Tier beats direction order: a west cliff in the first radius is found
+        // before a north cliff in the second, even though north is checked first
+        // within a tier (`determineDirection:338-340`).
+        let mut ring = ring_with_cliff(Facing::West, 5);
+        let north = SURFACE_TUNNEL_DIRECTIONS
+            .into_iter()
+            .position(|candidate| candidate == Facing::North)
+            .expect("north is in the ring order");
+        ring.rays[north][10] = 40;
+        assert_eq!(
+            determine_surface_tunnel(64, 320, &ring),
+            Some(TunnelChoice {
+                facing: Facing::West,
+                length: 3
+            })
+        );
+        // Within a tier, direction order wins: north's whole radius is checked
+        // before west's, so a north cliff at distance 9 beats a west cliff at 3.
+        let mut ring = ring_with_cliff(Facing::West, 3);
+        ring.rays[north][7] = 40;
+        assert_eq!(
+            determine_surface_tunnel(64, 320, &ring),
+            Some(TunnelChoice {
+                facing: Facing::North,
+                length: 7
+            })
+        );
+    }
+
+    #[test]
+    fn the_tunnel_choice_refuses_a_low_or_unresolved_surface_and_ignores_void_samples() {
+        // Below the sea-level guard (`:324`) no tunnel is chosen, however deep the
+        // neighbouring drop.
+        let ring = ring_with_cliff(Facing::East, 6);
+        assert_eq!(determine_surface_tunnel(59, 320, &ring), None);
+        // The untouched sentinel (every shaft sample void) refuses too.
+        assert_eq!(determine_surface_tunnel(319, 320, &ring), None);
+        // Flat terrain never reaches the tunnel floor.
+        assert_eq!(
+            determine_surface_tunnel(64, 320, &SurfaceRing::flat(64)),
+            None
+        );
+        // A void sample (1, `SurfaceHelper`'s not-found return) is not a drop-off,
+        // and neither is a column one block above the tunnel floor (59 > 58).
+        let north = SURFACE_TUNNEL_DIRECTIONS
+            .into_iter()
+            .position(|candidate| candidate == Facing::North)
+            .expect("north is in the ring order");
+        let mut ring = SurfaceRing::flat(64);
+        ring.rays[north][1] = 1;
+        ring.rays[north][3] = 59;
+        ring.rays[north][4] = 58;
+        assert_eq!(
+            determine_surface_tunnel(64, 320, &ring),
+            Some(TunnelChoice {
+                facing: Facing::North,
+                length: 4
+            }),
+            "the first real drop to the tunnel floor wins"
         );
     }
 }

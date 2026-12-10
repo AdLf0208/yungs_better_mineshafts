@@ -40,7 +40,9 @@ The jar's worldgen data **and** the structure type it needs, in one native packa
   writes nothing. The e2e does not yet read a placed workstation room's blocks.
 - **Four of the ten piece kinds are gaps**: layered intersections, ore deposits,
   zombie-villager rooms, side-room dungeons.
-- **The terrain-driven surface tunnel** is not built (the shaft half of the entrance is).
+- **The terrain-driven surface tunnel** is built: the surface ring around the shaft is
+  sampled at generation time and a five-wide tunnel is carved from the shaft's top
+  toward the first drop-off, supports and all.
 - **Biome decorations** (snow, lush, dripstone, cactus, dead bush, mushroom) are not placed: the
   piece context has neither a biome nor configured features.
 - **Minecarts, chests, furnaces and barrels** are not added (their payloads are unverified).

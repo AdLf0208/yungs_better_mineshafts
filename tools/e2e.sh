@@ -104,6 +104,14 @@
 #      default mode), scans a dungeon's box with `ctl blocks` for its spawner
 #      and loot chest, and reads the spawner cell back with `ctl block`.
 #   SELFTEST=10   leg N demanding an impossible dungeon count (100000): FAIL + EXIT:1.
+#   O. the terrain-driven surface tunnel (0.2.11): `/bettermineshafts last` prints
+#      every tunnel box. Upstream samples the surface in a ring around the shaft
+#      (`VerticalEntrance.determineDirection:300-361`) and carves a tunnel from the
+#      shaft's top toward the first drop-off. The leg sweeps placements (widening
+#      in default mode), scans a tunnel's box with `ctl blocks` for its plank
+#      floor row and supports, checks the interior is carved air, and reads one
+#      floor cell back with `ctl block`.
+#   SELFTEST=11   leg O demanding an impossible tunnel count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -397,6 +405,9 @@ END_MIN=1
 # Leg N's counterfactual: no placed start shows 100000 side-room dungeons.
 DUNGEON_MIN=1
 [ "$SELFTEST" = 10 ] && DUNGEON_MIN=100000
+# Leg O's counterfactual: no placed start shows 100000 surface tunnels.
+TUNNEL_MIN=1
+[ "$SELFTEST" = 11 ] && TUNNEL_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1556,6 +1567,110 @@ for cand in "${DUNGEON_CANDS[@]}"; do
 done
 [ -n "$DUNGEON_CELL" ] || fail "no scanned dungeon box held both a spawner and a chest"
 
+say "O: the terrain-driven surface tunnel leaves the shaft toward the drop-off the ring found"
+# `/bettermineshafts last` prints every tunnel box. Upstream samples the surface
+# ring around the shaft at generation time and, where the terrain first drops to
+# the tunnel floor, carves a five-wide tunnel out of the shaft's top four layers
+# toward it (`VerticalEntrance.determineDirection:300-361`,
+# `generateSurfaceTunnel:168-293`). The leg sweeps placements (widening in
+# default mode like leg N), then scans a tunnel's own box with `ctl blocks`:
+# the floor row at the box's lowest Y must hold the palette's planks, the
+# interior above it must be carved air, and one floor cell is read back with
+# `ctl block` at its own coordinate. Upstream's tunnel writes no rails; its
+# count is logged here, never asserted.
+TUNNEL_FOUND_N=0
+TUNNEL_CANDS=()
+analyse_tunnel_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in south|north|east|west) ;; *) continue ;; esac
+        if [ "$kind" = tunnel ]; then
+            TUNNEL_FOUND_N=$((TUNNEL_FOUND_N + 1))
+            TUNNEL_CANDS+=("$x1|$y1|$z1|$x2|$y2|$z2|$facing|$label")
+        fi
+    done < <(printf '%s\n' "$text" | grep -E ': tunnel [0-9]+ box ' || true)
+}
+tunnel_sweep() { # cx1 cx2 cz1 cz2 skip_mode(0=none,1=skip 61..67,2=skip 57..71)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            if [ "$skip" = 2 ] && [ "$cx" -ge 57 ] && [ "$cx" -le 71 ] && [ "$cz" -ge 57 ] && [ "$cz" -le 71 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_tunnel_last "$cx,$cz" "$last"
+            if [ "$TUNNEL_FOUND_N" -ge "$TUNNEL_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  tunnels at chunk $cx,$cz: tunnels=$TUNNEL_FOUND_N"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! tunnel_sweep 61 67 61 67 0; then
+    echo "  tunnels=$TUNNEL_FOUND_N (need >= $TUNNEL_MIN); widening the sweep"
+    tunnel_sweep 57 71 57 71 1 || true
+fi
+if [ "$TUNNEL_MIN" = 1 ] && [ "$TUNNEL_FOUND_N" -lt 1 ]; then
+    echo "  tunnels=$TUNNEL_FOUND_N; widening once more (default mode only)"
+    tunnel_sweep 53 75 53 75 2 || true
+fi
+echo "  tunnels: tunnels=$TUNNEL_FOUND_N (need >= $TUNNEL_MIN), SELFTEST=$SELFTEST"
+[ "$TUNNEL_FOUND_N" -ge "$TUNNEL_MIN" ] \
+    || fail "no placed start showed a $TUNNEL_MIN surface tunnel leaving its shaft (found $TUNNEL_FOUND_N tunnels)"
+# Scan tunnel candidates until one's floor row holds planks over a carved interior.
+TUNNEL_CELL=""; TUNNEL_CHUNK=""; TUNNEL_FACING=""
+for cand in "${TUNNEL_CANDS[@]}"; do
+    IFS='|' read -r TX1 TY1 TZ1 TX2 TY2 TZ2 TFACING TLABEL <<<"$cand" || true
+    read -r TCX TCZ <<<"${TLABEL/,/ }"
+    go_to_site $((TCX * 16)) $((TCZ * 16))
+    resync $((TCX * 16)) $((TCZ * 16))
+    ctl blocks "$TX1" "$TY1" "$TZ1" "$TX2" "$TY2" "$TZ2" > "$SCRATCH/surface-tunnel.json"
+    T_PLANKS=$(count_of "$SCRATCH/surface-tunnel.json" minecraft:oak_planks)
+    T_FLOOR=$(jq -r --argjson y "$TY1" '[.blocks[] | select(.[1] == $y and (.[3] | startswith("minecraft:oak_planks")))] | length' "$SCRATCH/surface-tunnel.json")
+    T_FENCE=$(count_of "$SCRATCH/surface-tunnel.json" minecraft:oak_fence)
+    T_COBWEB=$(count_of "$SCRATCH/surface-tunnel.json" minecraft:cobweb)
+    T_RAIL=$(count_of "$SCRATCH/surface-tunnel.json" minecraft:rail)
+    # The interior cell one above the floor row's centre must be carved air: no
+    # non-air entry at that coordinate in the scanned box.
+    T_MID_X=$(( (TX1 + TX2) / 2 )); T_MID_Z=$(( (TZ1 + TZ2) / 2 )); T_MID_Y=$((TY1 + 1))
+    T_MID=$(jq -r --argjson x "$T_MID_X" --argjson y "$T_MID_Y" --argjson z "$T_MID_Z" '[.blocks[] | select(.[0] == $x and .[1] == $y and .[2] == $z)] | length' "$SCRATCH/surface-tunnel.json")
+    echo "  tunnel box [$TX1,$TY1,$TZ1]..[$TX2,$TY2,$TZ2] facing $TFACING at chunk $TLABEL: oak_planks=$T_PLANKS floor_planks=$T_FLOOR oak_fence=$T_FENCE cobweb=$T_COBWEB rail=$T_RAIL interior_blocks=$T_MID"
+    if [ "$T_FLOOR" -ge 1 ] && [ "$T_MID" = 0 ]; then
+        T_POS=$(jq -c --argjson y "$TY1" '[.blocks[] | select(.[1] == $y and (.[3] | startswith("minecraft:oak_planks")))][0] | .[0:3]' "$SCRATCH/surface-tunnel.json")
+        read -r T_X T_Y T_Z <<<"$(echo "$T_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        TUNNEL_STATE=$(block_at "$T_X" "$T_Y" "$T_Z")
+        echo "ctl block $T_X $T_Y $T_Z -> $TUNNEL_STATE (the surface tunnel's floor at chunk $TLABEL)"
+        case "$TUNNEL_STATE" in
+            minecraft:oak_planks*) ;;
+            *) fail "the tunnel floor cell at $T_X $T_Y $T_Z reads $TUNNEL_STATE" ;;
+        esac
+        TUNNEL_CELL="$T_X $T_Y $T_Z"; TUNNEL_CHUNK=$TLABEL; TUNNEL_FACING=$TFACING
+        break
+    fi
+done
+[ -n "$TUNNEL_CELL" ] || fail "no scanned tunnel box held a plank floor over a carved interior"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1564,4 +1679,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back"

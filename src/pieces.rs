@@ -21,8 +21,9 @@
 //! | `SideRoomDungeon` | 9×4×9 | brick-randomized shell, carved interior, downstairs ladder, `cave_spider` spawner block entity, loot chests and cobwebs |
 //! | `OreDeposit` | 5×5×4 | a solid cobblestone lump with its ore denser in the centre (the saved `OreType`) |
 //! | `ZombieVillagerRoom` | 7×5×7 | stone room: slab/stair ceiling layers, iron door, beds, a `zombie_villager` spawner block entity, loot barrel |
+//! | `SurfaceTunnel` | 5×5×choice | the passage out of the shaft's top toward the drop-off the surface ring found: randomized shell, plank floor, carved interior, support stations, cobwebs, vines (no rails, as upstream) |
 //!
-//! What is deliberately absent is in `notes.md`: the terrain-driven surface tunnel, minecarts, chests/furnaces and the
+//! What is deliberately absent is in `notes.md`: minecarts, chests/furnaces and the
 //! biome-specific decorations (`addBiomeDecorations` needs a configured-feature registry and a
 //! biome, neither of which a `PieceContext` exposes).
 
@@ -727,9 +728,101 @@ impl Piece {
         self.fill(ctx, [1, 1, d], [w - 1, 2, d], self.blocks.stone_wall);
         self.set(ctx, [2, 3, d], self.blocks.stone_slab);
         self.carve(ctx, [2, 1, d], [2, 2, d]);
+        // The surface tunnel's mouth: the shaft wall on the tunnel's side opens at
+        // the tunnel's band (its floor is the shaft ceiling's fourth layer down,
+        // `determineDirection:327,352`, so locally `height - 5`, interior
+        // `height - 4 ..= height - 2`). Without this the tunnel piece starts one
+        // block past a blank wall and leads nowhere.
+        if let Some(dir) = self.spec.tunnel {
+            let (lo, hi) = (height - 4, height - 2);
+            if dir == self.spec.facing {
+                self.carve(ctx, [1, lo, d], [w - 1, hi, d]);
+            } else if dir == self.spec.facing.opposite() {
+                self.carve(ctx, [1, lo, 0], [w - 1, hi, 0]);
+            } else if dir == right_of(self.spec.facing) {
+                self.carve(ctx, [w, lo, 1], [w, hi, d - 1]);
+            } else {
+                self.carve(ctx, [0, lo, 1], [0, hi, d - 1]);
+            }
+        }
         // One leg per corner, so the shaft does not float.
         for (x, z) in [(0, 0), (0, d), (w, 0), (w, d)] {
             self.leg(ctx, x, z);
+        }
+    }
+
+    /// `VerticalEntrance.generateSurfaceTunnel:168-293`: the passage from the top of
+    /// the shaft out to the drop-off the ring sampling found. Upstream's box is the
+    /// entrance's own 49-wide bounds rotated by hand; the port's tunnel is its own
+    /// piece (five wide, five high, `length` long, from
+    /// [`runtime::surface_tunnel_box`]), so the writer runs in the ordinary local
+    /// frame: randomized shell (`chanceReplaceNonAir` at the palette's replacement
+    /// rate, upstream's hard-coded 0.6 for the oak config), a floor the way a
+    /// branch's is, the three-high interior carved, then supports on a one-in-four
+    /// roll at stations whose centre floor is solid (`:257-292`) — two support
+    /// posts, a main-block beam, a quarter chance of support in the beam and
+    /// cobwebs at the station — and vines on the walls. There are no rails in
+    /// upstream's tunnel; none are written here either.
+    fn write_surface_tunnel(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = self.spec.dims();
+        let (w, d) = (width - 1, depth - 1);
+        self.patch_shell(ctx, [width, height, depth]);
+        for x in 1..w {
+            for z in 0..=d {
+                let state = if self.roll(ctx) < self.palette.replacement_rate {
+                    self.pick(ctx, &self.blocks.floor_random)
+                } else {
+                    self.blocks.main
+                };
+                self.set(ctx, [x, 0, z], state);
+            }
+        }
+        for x in 1..w {
+            for z in 0..=d {
+                self.set_if_air(ctx, [x, 0, z], self.blocks.main);
+            }
+        }
+        self.carve(ctx, [1, 1, 0], [w - 1, height - 2, d]);
+        // Supports: `nextInt(4) == 0` at a station with a solid centre floor, then
+        // the station is skipped three further blocks on (`:259-273`).
+        let mut z = 0;
+        while z <= d {
+            let floor_solid = self
+                .get(ctx, [2, 0, z])
+                .is_some_and(|state| !ctx.is_air(state));
+            if ctx.random().next_int_bound(4) == 0 && floor_solid {
+                self.fill(ctx, [1, 1, z], [1, 2, z], self.blocks.support);
+                self.fill(ctx, [w - 1, 1, z], [w - 1, 2, z], self.blocks.support);
+                self.fill(ctx, [1, 3, z], [w - 1, 3, z], self.blocks.main);
+                for x in 1..=w - 1 {
+                    if self.roll(ctx) < 0.25 {
+                        self.set(ctx, [x, 3, z], self.blocks.support);
+                    }
+                }
+                self.cobwebs(ctx, [1, 3, z - 1], [w - 1, 3, z + 1]);
+                z += 3;
+            }
+            z += 1;
+        }
+        // Vines on the side walls, inside the tunnel's own height.
+        let chance = self.palette.decorations.vine;
+        if chance > 0.0 {
+            let right = right_of(self.spec.facing);
+            for y in 1..=(height - 2) {
+                for zz in 0..=d {
+                    for (x, against) in [(1, right.opposite()), (w - 1, right)] {
+                        if self.roll(ctx) >= chance {
+                            continue;
+                        }
+                        let neighbour = self
+                            .get(ctx, [if x == 1 { 0 } else { w }, y, zz])
+                            .is_some_and(|state| !ctx.is_air(state));
+                        if neighbour && self.is_air_mut(ctx, [x, y, zz]) {
+                            self.set(ctx, [x, y, zz], self.blocks.vine(against));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1701,6 +1794,7 @@ impl StructurePiece for Piece {
             PieceKind::ZombieVillagerRoom => self.write_zombie_room(ctx),
             PieceKind::Room => self.write_room(ctx),
             PieceKind::SideRoomDungeon => self.write_side_room_dungeon(ctx),
+            PieceKind::SurfaceTunnel => self.write_surface_tunnel(ctx),
         }
         Ok(())
     }
@@ -1725,6 +1819,15 @@ impl StructurePiece for Piece {
         // existed has no field and loads as false.
         if self.spec.downstairs {
             tag.insert("hasDownstairs".into(), Tag::Byte(1));
+        }
+        // Entrances with a surface tunnel only: the direction the tunnel leaves by
+        // (upstream's `tunnelDir`/`tunnelLen`/`floorAltitude`/`hasTunnel`,
+        // `VerticalEntrance.java:69-72` — the port derives the band from the shaft's
+        // own height and the length lives on the tunnel piece's bounds, so the
+        // facing is the only field the entrance must save). Additive — a tag saved
+        // before the tunnel existed has no field and loads as no tunnel.
+        if let Some(dir) = self.spec.tunnel {
+            tag.insert("tunnel".into(), Tag::String(dir.name().into()));
         }
         let openings: Vec<Tag> = self
             .spec
@@ -1798,15 +1901,24 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
     };
     // Reject a corrupt or crafted box before any generator loop uses it: an
     // inverted, overflowing or attacker-sized span would make `patch_shell`
-    // iterate a range no world can hold (the review finding).
-    if !box_.is_plausible() {
+    // iterate a range no world can hold (the review finding). The one legitimate
+    // exception is the entrance's height: a shaft legitimately spans its floor to
+    // the surface, past the 64 cap on Y alone (its other axes stay capped).
+    let spans = box_
+        .span_checked()
+        .ok_or_else(|| StructureError("bettermineshafts: a saved piece box has no span".into()))?;
+    let plausible = if kind == PieceKind::Entrance {
+        spans[0] <= runtime::MAX_SAVED_SPAN
+            && spans[2] <= runtime::MAX_SAVED_SPAN
+            && spans[1] <= runtime::MAX_SAVED_ENTRANCE_HEIGHT
+    } else {
+        box_.is_plausible()
+    };
+    if !plausible {
         return Err(StructureError(
             "bettermineshafts: a saved piece box is outside the plausible span".into(),
         ));
     }
-    let spans = box_
-        .span_checked()
-        .ok_or_else(|| StructureError("bettermineshafts: a saved piece box has no span".into()))?;
     let mut openings = Vec::new();
     if let Some(Tag::List(list)) = root.get("openings") {
         for entry in list {
@@ -1892,6 +2004,25 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             ));
         }
     };
+    // The entrance's tunnel direction is additive like the fields above: absent
+    // loads as `None` (a pre-tunnel entrance), a present-but-unknown value is a
+    // typed error, never a guess.
+    let tunnel = match root.get("tunnel") {
+        None => None,
+        Some(Tag::String(name)) => Some(
+            name.to_string()
+                .ok()
+                .and_then(|name| Facing::from_name(&name))
+                .ok_or_else(|| {
+                    StructureError("bettermineshafts: a saved piece names an unknown tunnel".into())
+                })?,
+        ),
+        Some(_) => {
+            return Err(StructureError(
+                "bettermineshafts: a saved tunnel is not a string".into(),
+            ));
+        }
+    };
     let palette = root
         .get("palette")
         .ok_or_else(|| StructureError("bettermineshafts: a saved piece has no palette".into()))
@@ -1909,6 +2040,7 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             turn,
             ore,
             downstairs,
+            tunnel,
         },
         palette,
     ))
@@ -2385,6 +2517,67 @@ mod tests {
         assert!(
             piece_from_tag(&room).is_err(),
             "a non-byte hasDownstairs must refuse"
+        );
+    }
+
+    #[test]
+    fn a_saved_entrance_reads_its_tunnel_direction_back_and_an_old_save_without_one_still_loads() {
+        // The entrance's `tunnel` field is additive like `turn`/`oreType`: an
+        // entrance saved with a surface tunnel carries the facing it leaves by
+        // (upstream's `tunnelDir`, `VerticalEntrance.java:71`); one saved before
+        // the tunnel kind existed has no field and loads as no tunnel. The tunnel
+        // piece itself saves no new fields — its length is its box.
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("entrance".into()));
+        tag.insert("facing".into(), Tag::String("south".into()));
+        tag.insert("tunnel".into(), Tag::String("east".into()));
+        // A real shaft's box: floor -20 to ceiling 62 is 83 high, past the generic
+        // 64 span cap — the loader must still accept the writer's own output.
+        tag.insert("BB".into(), Tag::IntArray(vec![1, -20, 1, 5, 62, 5]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the entrance piece decodes");
+        assert_eq!(spec.kind, PieceKind::Entrance);
+        assert_eq!(spec.tunnel, Some(Facing::East));
+        assert_eq!(spec.bounds.span(), [5, 83, 5]);
+
+        // But an absurd entrance height still refuses typed.
+        tag.insert("BB".into(), Tag::IntArray(vec![1, -20, 1, 5, 600, 5]));
+        assert!(
+            piece_from_tag(&tag).is_err(),
+            "a 621-high entrance must refuse"
+        );
+        tag.insert("BB".into(), Tag::IntArray(vec![1, -20, 1, 5, 62, 5]));
+
+        // The old shape: no `tunnel` key at all.
+        let mut old = Compound::new();
+        old.insert("kind".into(), Tag::String("entrance".into()));
+        old.insert("facing".into(), Tag::String("south".into()));
+        old.insert("BB".into(), Tag::IntArray(vec![1, -20, 1, 5, 62, 5]));
+        old.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&old).expect("an old entrance save still loads");
+        assert_eq!(spec.tunnel, None);
+
+        // A surface-tunnel piece loads from the old keys alone (9 long here).
+        let mut tunnel = Compound::new();
+        tunnel.insert("kind".into(), Tag::String("surface_tunnel".into()));
+        tunnel.insert("facing".into(), Tag::String("east".into()));
+        tunnel.insert("BB".into(), Tag::IntArray(vec![6, 58, 1, 14, 62, 5]));
+        tunnel.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tunnel).expect("the tunnel piece decodes");
+        assert_eq!(spec.kind, PieceKind::SurfaceTunnel);
+        assert_eq!(spec.bounds.span(), [9, 5, 5]);
+        assert_eq!(spec.tunnel, None);
+
+        // A present but unknown direction is a typed error, not a default.
+        tag.insert("tunnel".into(), Tag::String("up".into()));
+        assert!(
+            piece_from_tag(&tag).is_err(),
+            "an unknown tunnel must refuse"
+        );
+        tag.insert("tunnel".into(), Tag::Int(3));
+        assert!(
+            piece_from_tag(&tag).is_err(),
+            "a non-string tunnel must refuse"
         );
     }
 

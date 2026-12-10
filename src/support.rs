@@ -17,7 +17,7 @@ use mod_api::{
 use crate::pieces::{self, Piece};
 use crate::runtime::{
     self, BlockRef, DecorationChances, LayoutRequest, LegVariant, Palette, Randomizer, Roll,
-    Weighted,
+    SurfaceRing, Weighted,
 };
 
 /// The type the jar's data-pack structures name: `"type": "bettermineshafts:mineshaft"`.
@@ -38,7 +38,13 @@ impl StructureType for MineshaftType {
         ctx.random().next_double();
         let range = runtime::CONFIG_MAX_Y - runtime::CONFIG_MIN_Y + 1;
         let drawn = ctx.random().next_int_bound(range) + runtime::CONFIG_MIN_Y;
-        let surface = ctx.base_height(origin[0], origin[2], HeightmapType::WorldSurfaceWg);
+        // The shaft's surface is the lowest sample over its 5×5
+        // (`VerticalEntrance.determineDirection:304-321`), and the ring around it is
+        // what the surface-tunnel choice reads — both from the generation heightmap,
+        // the pin's `GenerationContext::base_height`
+        // (`structure_type.rs:267`).
+        let surface = shaft_surface_height(ctx, origin, world_max_y);
+        let surface_ring = sample_surface_ring(ctx, origin);
 
         // The direction comes from the same chunk-seeded LCG upstream uses.
         let mut direction = runtime::VanillaRandom::new(0);
@@ -51,6 +57,7 @@ impl StructureType for MineshaftType {
             chunk: chunk_xz,
             floor_y: drawn,
             surface_y: surface,
+            surface_ring,
             facing,
             world_min_y,
             world_max_y,
@@ -90,6 +97,52 @@ impl StructureType for MineshaftType {
         let blocks = Arc::new(pieces::resolve(metadata, &palette)?);
         Ok(Arc::new(Piece::new(spec, palette, blocks)))
     }
+}
+
+/// The lowest surface over the shaft's 5×5 footprint, upstream's `minSurfaceHeight`
+/// (`VerticalEntrance.determineDirection:304-321`): samples at or below 1 are void
+/// columns (`SurfaceHelper`'s not-found return) and are ignored, so a footprint with
+/// no real column keeps the sentinel `world_max_y - 1` the tunnel choice refuses.
+fn shaft_surface_height(
+    ctx: &mut dyn GenerationContext,
+    centre: [i32; 3],
+    world_max_y: i32,
+) -> i32 {
+    let mut lowest = world_max_y - 1;
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            let height = ctx.base_height(
+                centre[0] + dx,
+                centre[2] + dz,
+                HeightmapType::WorldSurfaceWg,
+            );
+            if height > 1 {
+                lowest = lowest.min(height);
+            }
+        }
+    }
+    lowest
+}
+
+/// The surface ring the tunnel choice reads: for each cardinal direction, the
+/// surface height at distances 2..=25 from the shaft centre
+/// (`determineDirection:335-358` — three radii of eight, the first sample at the
+/// shaft's edge column). Sampled from the generation heightmap; placed blocks do
+/// not move it, exactly as upstream's `getSurfaceHeight` reads generated terrain.
+fn sample_surface_ring(ctx: &mut dyn GenerationContext, centre: [i32; 3]) -> SurfaceRing {
+    let mut rays = [[0; runtime::SURFACE_TUNNEL_RAY_STEPS]; 4];
+    for (direction, facing) in runtime::SURFACE_TUNNEL_DIRECTIONS.iter().enumerate() {
+        let step = facing.step();
+        for (index, ray) in rays[direction].iter_mut().enumerate() {
+            let distance = index as i32 + 2;
+            *ray = ctx.base_height(
+                centre[0] + step[0] * distance,
+                centre[2] + step[2] * distance,
+                HeightmapType::WorldSurfaceWg,
+            );
+        }
+    }
+    SurfaceRing { rays }
 }
 
 /// The game's piece random as the layout's [`Roll`].
@@ -295,6 +348,7 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
             runtime::PieceKind::OreDeposit => "ore_deposit",
             runtime::PieceKind::ZombieVillagerRoom => "zombie_room",
             runtime::PieceKind::SideRoomDungeon => "dungeon",
+            runtime::PieceKind::SurfaceTunnel => "tunnel",
             _ => continue,
         };
         let min = piece.bounds.min;
@@ -646,6 +700,7 @@ mod tests {
             turn: None,
             ore: None,
             downstairs: false,
+            tunnel: None,
         }];
         let lines = lines_for_start(&[0, 0], &inner);
         let corridor = lines
@@ -689,6 +744,7 @@ mod tests {
             turn: Some(runtime::TurnDirection::Left),
             ore: None,
             downstairs: false,
+            tunnel: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let turn = lines
@@ -726,6 +782,7 @@ mod tests {
             turn: None,
             ore: None,
             downstairs: false,
+            tunnel: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -763,6 +820,7 @@ mod tests {
             turn: None,
             ore: None,
             downstairs: false,
+            tunnel: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -806,6 +864,7 @@ mod tests {
                 turn: None,
                 ore: Some(runtime::OreType::Diamond),
                 downstairs: false,
+                tunnel: None,
             },
             runtime::PieceSpec {
                 kind: runtime::PieceKind::ZombieVillagerRoom,
@@ -817,6 +876,7 @@ mod tests {
                 turn: None,
                 ore: None,
                 downstairs: false,
+                tunnel: None,
             },
         ];
         let lines = lines_for_start(&[0, 0], &assembly);
@@ -868,6 +928,7 @@ mod tests {
             turn: None,
             ore: None,
             downstairs: false,
+            tunnel: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -880,6 +941,58 @@ mod tests {
         );
         assert!(
             assembly.summary().contains("dungeons 1"),
+            "{}",
+            assembly.summary()
+        );
+    }
+
+    #[test]
+    fn the_readout_names_each_surface_tunnel() {
+        // The in-game leg parses this line to find the tunnel's box (its floor and
+        // supports), so it must name the box and facing under its own word, beside
+        // the summary's tunnel count.
+        let mut assembly = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        assembly.start = [3, -20, 3];
+        assembly.pieces = vec![
+            runtime::PieceSpec {
+                kind: runtime::PieceKind::Entrance,
+                bounds: runtime::Box3::new([1, -20, 1], [5, 62, 5]),
+                facing: runtime::Facing::South,
+                depth: -1,
+                openings: Vec::new(),
+                leg_variant: LegVariant::Edge,
+                turn: None,
+                ore: None,
+                downstairs: false,
+                tunnel: Some(runtime::Facing::East),
+            },
+            runtime::PieceSpec {
+                kind: runtime::PieceKind::SurfaceTunnel,
+                bounds: runtime::Box3::new([6, 58, 1], [14, 62, 5]),
+                facing: runtime::Facing::East,
+                depth: -1,
+                openings: Vec::new(),
+                leg_variant: LegVariant::Edge,
+                turn: None,
+                ore: None,
+                downstairs: false,
+                tunnel: None,
+            },
+        ];
+        let lines = lines_for_start(&[0, 0], &assembly);
+        let line = lines
+            .iter()
+            .find(|line| line.contains(": tunnel 1"))
+            .expect("the readout names the surface tunnel");
+        assert!(
+            line.contains("box [6, 58, 1]..[14, 62, 5] facing east"),
+            "{line}"
+        );
+        assert!(
+            assembly.summary().contains("tunnels 1"),
             "{}",
             assembly.summary()
         );

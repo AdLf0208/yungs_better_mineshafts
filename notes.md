@@ -2206,3 +2206,209 @@ shape is the pin's own mineshaft's) and general furnace/barrel/chest
 payloads; the biome decorations stay
 `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
 `blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 14 — the terrain-driven surface tunnel (0.2.11), 2026-12-11
+
+**Taken from slice 13's `## Next slice` above** (quoted there): *"The terrain-driven
+surface tunnel (`VerticalEntrance.determineDirection:300-361`) — the last generation
+behaviour the jar has that the port does not: upstream samples the surface in a ring
+around the shaft at generation time and *chooses* a direction and a length, carving a
+tunnel from the shaft toward that surface point."* Version **0.2.10 → 0.2.11** at the
+unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`),
+`content`/`deep`, LGPL-3.0-only rank 1. No publishing (the orchestrator appends green
+slices to the open request for this id).
+
+### Gate — the height surface exists at the pin (measured before any code)
+
+```
+ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/world/structure_type.rs:267
+    fn base_height(&mut self, x: i32, z: i32, kind: HeightmapType) -> i32;
+:216  pub enum HeightmapType { WorldSurfaceWg, WorldSurface, OceanFloorWg, … }
+:249  pub trait GenerationContext { … }
+```
+
+**Gate passed** — no `blocked(<symbol>)` was needed. `support::find_generation_point`
+already read one column (`base_height` at the shaft centre); this slice reads the
+whole ring, below.
+
+### Upstream (cited, shallow clones `YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83` and `YUNG-GANG/YUNGs-API`, both deleted after)
+
+- `VerticalEntrance.determineDirection:300-361` — `minSurfaceHeight` is the minimum
+  `SurfaceHelper.getSurfaceHeight` over the shaft's 5×5 (`:304-321`); refuse when
+  `< 60` or left at the `maxBuildHeight - 1` sentinel (`:324`); `ceilingHeight =
+  minSurface - 2`, `floorHeight = ceilingHeight - 4` (`:326-327`). Then, tier by tier
+  (radius 8, three radii `:335-336`), directions in `Direction.values()` order minus
+  `UP`/`DOWN` (`:340-341`), starting `radius * radialDist + 2` out (`:343`) and
+  stepping eight columns (`:346`): the first column with `surfaceHeight <=
+  floorHeight && surfaceHeight > 1` (`:349`) sets `tunnelDirection`,
+  `tunnelLength = i` (`:353`) and `tunnelFloorAltitude = ceilingHeight - 4 -
+  boundingBox.minY` (`:352`).
+- `SurfaceHelper.getSurfaceHeight` (YUNGs-API `SurfaceHelper.java:17-34`) — the
+  topmost non-air block's Y, or 1 when none is found.
+- `generateSurfaceTunnel:168-293` — five wide, interior air at
+  `tunnelFloorAltitude + 1 .. +3`, floor row patched to the main block, shell
+  `chanceReplaceNonAir` at a hard-coded 0.6, supports on a `nextInt(4) == 0` roll at
+  stations with a solid centre floor (posts, beam, cobwebs), vines. **No rails are
+  written anywhere in the tunnel.**
+- `postProcess:109-123` — upstream decides the tunnel *inside* the entrance piece
+  (whose bounds are the shaft centre ±24, `:75-77`), and generates the shaft itself
+  only when a tunnel was found.
+
+### What it adds
+
+- **`runtime::determine_surface_tunnel`** — upstream's walk over a sampled
+  [`SurfaceRing`] (four rays × 24 samples, distances 2..=25): the `< 60`/sentinel
+  guard, tier-by-tier `North, South, West, East` order, the `> 1` void guard, first
+  column at or below the tunnel floor. Pure, so the stubbed-ring tests stand alone.
+- **`support::sample_surface_ring` / `shaft_surface_height`** — the glue reads the
+  ring with `GenerationContext::base_height(WorldSurfaceWg)`: the 5×5 minimum
+  (ignoring samples ≤ 1, sentinel kept when none are real) becomes the request's
+  `surface_y` — upstream's ceiling source, replacing the old single centre column —
+  and the four rays become `LayoutRequest::surface_ring`.
+- **`PieceKind::SurfaceTunnel`** (5×5×choice) emitted by `assemble` right after the
+  entrance when a choice exists: floor at `ceiling - 4`, starting one block past the
+  shaft wall, ending `length + 2` blocks from the centre (the sampled drop-off
+  column). The entrance saves the facing (`tunnel`, upstream's `tunnelDir`) and its
+  writer carves the mouth in that wall at the tunnel's band. `MAX_PIECES` +1.
+- **Writer** (`pieces::write_surface_tunnel`): the upstream passes above in the
+  ordinary local frame — `patch_shell`, branch-style floor, carved 3-high interior,
+  support stations on the upstream roll/geometry, cobwebs, vines.
+- **Readout**: a `tunnel {i} box […]..[…] facing {f}` line per tunnel; the summary
+  gains `tunnels N`.
+
+**Deviations recorded:** (1) the choice happens at generation time in `assemble`
+(the port's pieces are fixed then; upstream's is a `postProcess` decision over a
+49-wide bounds) — the tunnel is its own piece starting one past the shaft wall,
+and the entrance carves the shared wall (upstream overwrites the edge column);
+a length-0 choice (drop-off on the shaft's own edge column) emits nothing.
+(2) `base_height` is the first *free* height (topmost block + 1), so every
+comparison runs in that unit, one block stricter than upstream's topmost-block
+readings — internally consistent with the port's existing `surface_y` semantics.
+(3) The shell randomizes at the palette's `replacementRate` (0.6 in the oak config,
+upstream's hard-coded value there). (4) **Upstream builds no shaft when no tunnel
+is found** (`postProcess:118-123`); the port's shaft generation is unchanged and
+always built — the tunnel is an addition, not a gate. (5) The brief's "floor/rail
+cells" shorthand: upstream's tunnel has no rails (`rail=0` in the leg's scan); the
+leg asserts the plank floor, supports, cobwebs and the carved interior instead.
+
+### Saved tag — additive `tunnel` on the entrance (proved)
+
+The entrance writes `tunnel` (the facing name) only when a tunnel was placed
+(upstream's `tunnelDir`/`tunnelLen`/`floorAltitude`/`hasTunnel` at
+`VerticalEntrance.java:69-72` reduce to the facing here: the band derives from the
+shaft height, the length lives on the tunnel piece's bounds). Absent loads as
+`None` (a pre-tunnel entrance); a present-but-unknown or non-string value is a
+typed `StructureError`. The tunnel piece saves no new fields; an old binary
+meeting a `surface_tunnel` tag refuses it as an unknown kind. **No migration is
+needed.** Test: `a_saved_entrance_reads_its_tunnel_direction_back_and_an_old_save_without_one_still_loads`.
+
+### Port defect fixed in this slice
+
+**The saved-piece span cap refused every real entrance.** The review fix capped
+every axis at `MAX_SAVED_SPAN = 64`, but a shaft legitimately spans floor to
+ceiling (83 blocks in the new test; up to ~374 in the level), so `piece_from_tag`
+rejected the writer's own entrance boxes on load — found when the saved-tag test
+above used a real 83-high shaft. The check is now kind-aware: an entrance's Y axis
+may span up to `MAX_SAVED_ENTRANCE_HEIGHT = 512` (past any level height; its other
+axes stay at 64), everything else unchanged. A 621-high crafted entrance still
+refuses typed (asserted in the same test).
+
+### TDD
+
+Red first (`evidence/bettermineshafts/tunnel-red.log`, remote runner, exit 101):
+`a_seed_sweep_with_a_stubbed_ring_finds_a_tunnel_leaving_the_shaft_along_the_chosen_direction`
+— seeds 0..40 over `assemble` with a stubbed ring (cliff direction and distance
+cycling with the seed) demanding a tunnel leaving the shaft along the chosen
+direction, contiguous with the entrance box, in the top four layers:
+*"no seed in 0..40 with a stubbed ring placed a surface tunnel leaving the shaft
+along the chosen direction (found 0)"*. Green: **58 passed, 0 failed** (five new
+tests: the sweep, the tier/direction-order table, the guard/void test, the
+saved-tag test, the readout line). **Pinned summaries moved** only by the new
+`tunnels N` field (probe 15 pieces … `tunnels 0`; seed-75 assembly likewise).
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every compile/test/package/e2e step — remote-forwarded — except two scoped local steps: `cargo fmt --manifest-path` (the remote runner does not pull source edits back) and the `launcher-game.sh build` game build (the remote box lacks `libxkbcommon-x11` for the launcher binary; the slice-13 log shows the same local shape))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **58 passed, 0 failed** (red in `tunnel-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **105,114 B**, SHA-256 `03bfab1d6a88ab3c4572124f7812b700f97b7a8e94d5bbba25848884f23b7228`, **42 entries**, version **0.2.11** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (105,114 B / `03bfab1d…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 58-test run is in `tunnel-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/tunnel-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–O) | **PASS + `E2E EXIT:0`** (`e2e-tunnel-default.log`): leg O found a tunnel at chunk 61,62 (`6 pieces … tunnels 1`); box `[982,88,993]..[1003,92,997]` facing east scanned `oak_planks=219 floor_planks=81 oak_fence=18 cobweb=3 rail=0 interior_blocks=0`, `ctl block 982 88 993 -> minecraft:oak_planks` |
+| e2e `SELFTEST=11` | **FAIL + `E2E EXIT:1`** (`e2e-tunnel-selftest11.log`): demanded 100000 tunnels; both sweeps found **105** — `FAIL: no placed start showed a 100000 surface tunnel leaving its shaft (found 105 tunnels)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-tunnel-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table/fence all 0 in the site column |
+| prior legs | A–N green in the same default run (probe readout with the new `tunnels 0` field, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner, intersection4 crossing, intersection5 ladder, ore deposit + zombie-room spawner, side-room dungeon all re-asserted) |
+
+Leg O verbatim (default run):
+
+```
+== O: the terrain-driven surface tunnel leaves the shaft toward the drop-off the ring found ==
+  chunk 61,62: bettermineshafts: last start chunk 61,62 at [979, 10, 995] -> 6 pieces (entrance 1, corridor 4, branch 0, stairs 0, turns 0, intersections 0, intersections5 0, room 0, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 1)
+  tunnels: tunnels=1 (need >= 1), SELFTEST=0
+  tunnel box [982,88,993]..[1003,92,997] facing east at chunk 61,62: oak_planks=219 floor_planks=81 oak_fence=18 cobweb=3 rail=0 interior_blocks=0
+ctl block 982 88 993 -> minecraft:oak_planks (the surface tunnel's floor at chunk 61,62)
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+No screenshot was taken this slice: the claim is about the parsed tunnel box and
+scanned block counts, and the parsed `ctl blocks` numbers are the evidence (stated
+per the vision ruling).
+
+### Changelog — 0.2.11
+
+- **New:** the terrain-driven surface tunnel — the surface ring around the shaft is
+  sampled at generation time (`GenerationContext::base_height`, distances 2..=25
+  along four rays), the direction and length are chosen tier-by-tier as upstream
+  chooses them, and a five-wide tunnel with plank floor, support stations, cobwebs
+  and vines is carved out of the shaft's top toward the drop-off, its mouth opened
+  in the shaft wall. The previous generation-behaviour gap is closed.
+- **New:** `/bettermineshafts last` prints a `tunnel … facing …` line per tunnel,
+  and the summary counts `tunnels N`. The entrance's additive `tunnel` field is the
+  only new saved field (the tunnel piece's length is its box).
+- **Fixed (port defect):** the saved-piece plausibility cap refused every real
+  entrance box above 64 blocks high; an entrance's height axis now allows spans to
+  512 while every other axis stays capped (a crafted 621-high box still refuses).
+- **Known gaps** unchanged apart from the tunnel: minecart entities, general
+  chest/furnace/barrel payloads outside the dungeon/zombie writers; biome
+  decorations (`blocked(no-biome-or-feature-placement)`); vanilla mineshafts still
+  generate; the config file is not carried.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **surface tunnel (`VerticalEntrance.determineDirection`/`generateSurfaceTunnel`)** | tested — unit seed sweep over `assemble` with a stubbed ring (tunnel contiguous with the entrance box along the chosen direction, floor at ceiling−4; red before emission), tier-order and guard tests, saved-tag test; leg O: tunnel box parsed from `/bettermineshafts last`, scanned with `ctl blocks` (floor planks 81 at the floor row, supports/cobwebs present, interior carved air, `rail=0` as upstream writes none), one floor cell read back with `ctl block`; `SELFTEST=11` counterfactual FAIL (105 tunnels seen vs 100000 demanded) |
+| minecart entities, general chests/furnaces/barrels | not ported — needs `entity` payloads / general `block_entity` payloads (the dungeon chests + zombie barrel shapes exist in their writers) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| vanilla mineshaft suppression, config file | blocked / not carried (standing gaps) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Minecart entities** (`PieceContext::entity` payloads — the chest-minecart shape
+is the pin's own mineshaft's) and the general furnace/barrel payloads: the last
+entity family the jar's pieces write that the port does not (corridor/branch
+rails currently carry nothing). It fits `content`/`deep`: a minecart entity
+written on a roll at a rail cell in the corridor/branch writers, with the entity
+NBT in the pin's vanilla-mineshaft shape, and a `minecart` count in the readout.
+
+The fail-capable assertions: (unit) a seed sweep over `assemble`/piece specs
+finds carts attached to rail-bearing pieces only, with the saved-tag shape
+unchanged (entity payloads are not piece fields); (in game) place
+`bettermineshafts:mineshaft_oak` across the forceloaded chunks, assert the
+readout's cart count is ≥ 1, confirm with `ctl entities` that a
+`minecraft:chest_minecart` (or furnace cart) entity exists inside the placed
+start's corridor box, and read the cell it stands on back with `ctl block`.
+`SELFTEST=12` demanding an impossible cart count keeps the leg red-capable.
+
+After that: general furnace/barrel block-entity payloads outside the
+dungeon/zombie writers; the biome decorations stay
+`blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+`blocked(no-disable-vanilla-structure-hook)`.
