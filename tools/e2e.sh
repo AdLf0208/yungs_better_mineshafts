@@ -11,7 +11,7 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, room 1)` — the numbers
+#      `17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1)` — the numbers
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs and turns included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
@@ -82,6 +82,13 @@
 #      box and one side continuation's box are scanned with `ctl blocks` for the
 #      blocks they wrote, and a cell is read back with `ctl block`.
 #   SELFTEST=7    leg K demanding an impossible intersection count (100000): FAIL + EXIT:1.
+#   L. layered intersection 5 (0.2.8): `/bettermineshafts last` prints every
+#      intersection5's box and facing. A placed start must show an intersection5
+#      whose four continuations — both sides at minY and both sides at minY+5 —
+#      each start one block past its box. The intersection5 box is scanned with
+#      `ctl blocks` for its planks and its inter-floor ladder (read back with
+#      `ctl block`), and one upper continuation's box is scanned and read back.
+#   SELFTEST=8    leg L demanding an impossible intersection5 count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -366,6 +373,9 @@ TURN_MIN=1
 # Leg K's counterfactual: no placed start shows 100000 complete intersections.
 INTERSECTION_MIN=1
 [ "$SELFTEST" = 7 ] && INTERSECTION_MIN=100000
+# Leg L's counterfactual: no placed start shows 100000 complete intersection5s.
+INTERSECTION5_MIN=1
+[ "$SELFTEST" = 8 ] && INTERSECTION5_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1056,7 +1066,7 @@ analyse_intersection_last() { # chunk-label last-text
             cand_straight+=(0); cand_right+=(0); cand_left+=(0)
             cand_side_box+=(""); cand_side_facing+=(""); cand_done+=(0)
         fi
-    done < <(printf '%s\n' "$text" | grep -E ': (branch|stair|turn|intersection) [0-9]+ box ' || true)
+    done < <(printf '%s\n' "$text" | grep -E ': (branch|stair|turn|intersection5|intersection) [0-9]+ box ' || true)
 }
 intersection_sweep() { # cx1 cx2 cz1 cz2 skip_inner(0|1)
     local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
@@ -1132,6 +1142,162 @@ case "$SIDE_STATE" in
     *) fail "the side-continuation cell at $S_CELL_X $S_CELL_Y $S_CELL_Z reads $SIDE_STATE" ;;
 esac
 
+say "L: a placed start's intersection5 spawns four continuations at minY and minY+5"
+# `/bettermineshafts last` prints branch/stair/turn/intersection/intersection5
+# boxes. An intersection5 is complete when four later run pieces continue it:
+# one down each side at its minY and one down each side at minY+5, each
+# starting one block past its box on that facing's axis
+# (`LayeredIntersection5.addChildren:90-93`; there is no straight one). The
+# first complete intersection5's box is scanned with `ctl blocks` for its
+# planks and its inter-floor ladder, one ladder cell is read back with
+# `ctl block`, and one upper continuation's box is scanned and read back.
+INTERSECTION5_FOUND_N=0; INTERSECTION5_CHUNK=""; INTERSECTION5_FACING=""; INTERSECTION5_BOX=""; UPPER_BOX=""; UPPER_FACING=""
+analyse_intersection5_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing
+    # Declared local, not just assigned below: bash scoping is dynamic, and an
+    # undeclared cx1/cz1 here would overwrite the sweep caller's chunk bounds.
+    local cx1 cy1 cz1 cx2 cy2 cz2
+    local -a cand5_box=() cand5_facing=() cand5_lr=() cand5_ll=() cand5_ur=() cand5_ul=() cand5_upper_box=() cand5_upper_facing=() cand5_done=()
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in south|north|east|west) ;; *) continue ;; esac
+        # Match this piece as a continuation of each earlier intersection5.
+        local ci=0
+        while [ "$ci" -lt "${#cand5_box[@]}" ]; do
+            if [ "${cand5_done[$ci]}" = 0 ]; then
+                local cbox c_facing right_facing left_facing slot=""
+                cbox=${cand5_box[$ci]}; c_facing=${cand5_facing[$ci]}
+                case "$c_facing" in
+                    south) right_facing=west; left_facing=east ;;
+                    north) right_facing=east; left_facing=west ;;
+                    east) right_facing=south; left_facing=north ;;
+                    west) right_facing=north; left_facing=south ;;
+                esac
+                read -r cx1 cy1 cz1 cx2 cy2 cz2 <<<"$cbox"
+                if [ "$y1" = "$cy1" ] || [ "$y1" = $((cy1 + 5)) ]; then
+                    local contiguous=0
+                    case "$facing" in
+                        south) [ "$z1" = $((cz2 + 1)) ] && contiguous=1 ;;
+                        east) [ "$x1" = $((cx2 + 1)) ] && contiguous=1 ;;
+                        north) [ "$z2" = $((cz1 - 1)) ] && contiguous=1 ;;
+                        west) [ "$x2" = $((cx1 - 1)) ] && contiguous=1 ;;
+                    esac
+                    if [ "$contiguous" = 1 ]; then
+                        if [ "$facing" = "$right_facing" ] && [ "$y1" = "$cy1" ] && [ "${cand5_lr[$ci]}" = 0 ]; then
+                            cand5_lr[$ci]=1; slot=lower
+                        elif [ "$facing" = "$left_facing" ] && [ "$y1" = "$cy1" ] && [ "${cand5_ll[$ci]}" = 0 ]; then
+                            cand5_ll[$ci]=1; slot=lower
+                        elif [ "$facing" = "$right_facing" ] && [ "$y1" = $((cy1 + 5)) ] && [ "${cand5_ur[$ci]}" = 0 ]; then
+                            cand5_ur[$ci]=1; slot=upper
+                        elif [ "$facing" = "$left_facing" ] && [ "$y1" = $((cy1 + 5)) ] && [ "${cand5_ul[$ci]}" = 0 ]; then
+                            cand5_ul[$ci]=1; slot=upper
+                        fi
+                        if [ -n "$slot" ] && [ "$slot" = upper ] && [ -z "${cand5_upper_box[$ci]}" ]; then
+                            cand5_upper_box[$ci]="$x1 $y1 $z1 $x2 $y2 $z2"
+                            cand5_upper_facing[$ci]=$facing
+                        fi
+                        if [ "${cand5_lr[$ci]}" = 1 ] && [ "${cand5_ll[$ci]}" = 1 ] && [ "${cand5_ur[$ci]}" = 1 ] && [ "${cand5_ul[$ci]}" = 1 ]; then
+                            cand5_done[$ci]=1
+                            INTERSECTION5_FOUND_N=$((INTERSECTION5_FOUND_N + 1))
+                            if [ -z "$INTERSECTION5_CHUNK" ]; then
+                                INTERSECTION5_CHUNK=$label; INTERSECTION5_FACING=$c_facing
+                                INTERSECTION5_BOX=$cbox
+                                UPPER_BOX=${cand5_upper_box[$ci]}; UPPER_FACING=${cand5_upper_facing[$ci]}
+                            fi
+                        fi
+                    fi
+                fi
+            fi
+            ci=$((ci + 1))
+        done
+        if [ "$kind" = intersection5 ]; then
+            cand5_box+=("$x1 $y1 $z1 $x2 $y2 $z2")
+            cand5_facing+=("$facing")
+            cand5_lr+=(0); cand5_ll+=(0); cand5_ur+=(0); cand5_ul+=(0)
+            cand5_upper_box+=(""); cand5_upper_facing+=(""); cand5_done+=(0)
+        fi
+    done < <(printf '%s\n' "$text" | grep -E ': (branch|stair|turn|intersection5|intersection) [0-9]+ box ' || true)
+}
+intersection5_sweep() { # cx1 cx2 cz1 cz2 skip_inner(0|1)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_intersection5_last "$cx,$cz" "$last"
+            if [ "$INTERSECTION5_FOUND_N" -ge "$INTERSECTION5_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  intersection5 $INTERSECTION5_FOUND_N at chunk $INTERSECTION5_CHUNK: facing $INTERSECTION5_FACING, upper continuation facing $UPPER_FACING"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! intersection5_sweep 61 67 61 67 0; then
+    echo "  complete intersection5s seen=$INTERSECTION5_FOUND_N (need >= $INTERSECTION5_MIN); widening the sweep"
+    intersection5_sweep 57 71 57 71 1 || true
+fi
+echo "  intersection5s: found=$INTERSECTION5_FOUND_N (need >= $INTERSECTION5_MIN), chunk $INTERSECTION5_CHUNK facing $INTERSECTION5_FACING, SELFTEST=$SELFTEST"
+[ "$INTERSECTION5_FOUND_N" -ge "$INTERSECTION5_MIN" ] \
+    || fail "no placed start showed a $INTERSECTION5_MIN complete intersection5 (found $INTERSECTION5_FOUND_N)"
+[ -n "$INTERSECTION5_CHUNK" ] || fail "no complete intersection5 was recorded to scan"
+read -r LCX LCZ <<<"${INTERSECTION5_CHUNK/,/ }"
+go_to_site $((LCX * 16)) $((LCZ * 16))
+resync $((LCX * 16)) $((LCZ * 16))
+read -r JX1 JY1 JZ1 JX2 JY2 JZ2 <<<"$INTERSECTION5_BOX"
+ctl blocks "$JX1" "$JY1" "$JZ1" "$JX2" "$JY2" "$JZ2" > "$SCRATCH/intersection5.json"
+J_PLANKS=$(count_of "$SCRATCH/intersection5.json" minecraft:oak_planks)
+J_LADDERS=$(count_of "$SCRATCH/intersection5.json" minecraft:ladder)
+J_RAILS=$(count_of "$SCRATCH/intersection5.json" minecraft:rail)
+J_POWERED=$(count_of "$SCRATCH/intersection5.json" minecraft:powered_rail)
+echo "  intersection5 box [$JX1,$JY1,$JZ1]..[$JX2,$JY2,$JZ2] facing $INTERSECTION5_FACING: oak_planks=$J_PLANKS ladder=$J_LADDERS rail=$J_RAILS powered_rail=$J_POWERED"
+[ "$J_PLANKS" -ge 10 ] || fail "the intersection5 box holds only $J_PLANKS oak_planks"
+[ "$J_LADDERS" -ge 1 ] || fail "the intersection5 box holds no inter-floor ladder"
+I5_POS=$(pos_in_box "$SCRATCH/intersection5.json" minecraft:ladder)
+[ "$I5_POS" != null ] || fail "no ladder cell in the intersection5 box"
+read -r I5_CELL_X I5_CELL_Y I5_CELL_Z <<<"$(echo "$I5_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+INTERSECTION5_STATE=$(block_at "$I5_CELL_X" "$I5_CELL_Y" "$I5_CELL_Z")
+echo "ctl block $I5_CELL_X $I5_CELL_Y $I5_CELL_Z -> $INTERSECTION5_STATE (the intersection5 ladder at chunk $INTERSECTION5_CHUNK)"
+case "$INTERSECTION5_STATE" in
+    minecraft:ladder*) ;;
+    *) fail "the intersection5 ladder cell at $I5_CELL_X $I5_CELL_Y $I5_CELL_Z reads $INTERSECTION5_STATE" ;;
+esac
+read -r UX1 UY1 UZ1 UX2 UY2 UZ2 <<<"$UPPER_BOX"
+ctl blocks "$UX1" "$UY1" "$UZ1" "$UX2" "$UY2" "$UZ2" > "$SCRATCH/upper-continuation.json"
+U_PLANKS=$(count_of "$SCRATCH/upper-continuation.json" minecraft:oak_planks)
+U_RAILS=$(count_of "$SCRATCH/upper-continuation.json" minecraft:rail)
+U_POWERED=$(count_of "$SCRATCH/upper-continuation.json" minecraft:powered_rail)
+echo "  upper continuation box [$UX1,$UY1,$UZ1]..[$UX2,$UY2,$UZ2] facing $UPPER_FACING: oak_planks=$U_PLANKS rail=$U_RAILS powered_rail=$U_POWERED"
+[ "$U_PLANKS" -ge 5 ] || fail "the upper continuation's box holds only $U_PLANKS oak_planks"
+[ $((U_RAILS + U_POWERED)) -ge 1 ] || fail "the upper continuation's box holds no rail"
+U_POS=$(pos_in_box "$SCRATCH/upper-continuation.json" minecraft:rail)
+[ "$U_POS" != null ] || U_POS=$(pos_in_box "$SCRATCH/upper-continuation.json" minecraft:oak_planks)
+read -r U_CELL_X U_CELL_Y U_CELL_Z <<<"$(echo "$U_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+UPPER_STATE=$(block_at "$U_CELL_X" "$U_CELL_Y" "$U_CELL_Z")
+echo "ctl block $U_CELL_X $U_CELL_Y $U_CELL_Z -> $UPPER_STATE (inside the upper continuation facing $UPPER_FACING at chunk $INTERSECTION5_CHUNK)"
+case "$UPPER_STATE" in
+    minecraft:rail*|minecraft:powered_rail*|minecraft:oak_planks*) ;;
+    *) fail "the upper-continuation cell at $U_CELL_X $U_CELL_Y $U_CELL_Z reads $UPPER_STATE" ;;
+esac
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1140,4 +1306,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back"

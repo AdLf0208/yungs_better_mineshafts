@@ -58,6 +58,17 @@ pub const INTERSECTION_SIDE_RISE: i32 = 3;
 /// `BetterMineshaftGenerator.java:63`: at or above this roll (and past the third
 /// segment, before the end-of-chain guard) a segment is an `Intersection4`.
 pub const INTERSECTION4_ROLL_MIN: i32 = 90;
+/// `LayeredIntersection5`'s bounds (`SECONDARY_AXIS_LEN`/`Y_AXIS_LEN`/`MAIN_AXIS_LEN`):
+/// 5×10×5, entered at its own floor (its `determineBoxPosition` takes `y`, no
+/// dip), with a second floor five blocks up (`addChildren` spawns continuations
+/// at `minY` and at `minY + 5`).
+pub const INTERSECTION5_DIMS: [i32; 3] = [5, 10, 5];
+/// `LayeredIntersection5.addChildren`: the upper continuations spawn at `minY + 5`.
+pub const INTERSECTION5_UPPER_RISE: i32 = 5;
+/// `BetterMineshaftGenerator.java:87`: after the turn branch, at or above this
+/// roll (and past the third segment, before the end-of-chain guard) a segment
+/// is an `Intersection5`.
+pub const INTERSECTION5_ROLL_MIN: i32 = 60;
 /// `BetterMineshaftGenerator.generateAndAddSmallTunnelPiece`: a `nextInt(100)` at or above this
 /// places a stair instead of a straight segment.
 pub const STAIRS_ROLL_MIN: i32 = 80;
@@ -321,6 +332,8 @@ pub enum PieceKind {
     Turn,
     /// The 7×9×7 layered intersection (`LayeredIntersection4`).
     Intersection4,
+    /// The 5×10×5 two-floor layered intersection (`LayeredIntersection5`).
+    Intersection5,
     /// The 10×5×5 workstation room.
     Room,
 }
@@ -334,6 +347,7 @@ impl PieceKind {
             Self::Stairs => "stairs",
             Self::Turn => "turn",
             Self::Intersection4 => "intersection4",
+            Self::Intersection5 => "intersection5",
             Self::Room => "room",
         }
     }
@@ -346,6 +360,7 @@ impl PieceKind {
             "stairs" => Some(Self::Stairs),
             "turn" => Some(Self::Turn),
             "intersection4" => Some(Self::Intersection4),
+            "intersection5" => Some(Self::Intersection5),
             "room" => Some(Self::Room),
             _ => None,
         }
@@ -467,6 +482,7 @@ impl PieceSpec {
             PieceKind::Stairs => STAIRS_DIMS,
             PieceKind::Turn => TURN_DIMS,
             PieceKind::Intersection4 => INTERSECTION4_DIMS,
+            PieceKind::Intersection5 => INTERSECTION5_DIMS,
             PieceKind::Room => ROOM_DIMS,
         };
         let height = if self.kind == PieceKind::Entrance {
@@ -527,10 +543,10 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, room 2)`.
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, room {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -538,6 +554,7 @@ impl Assembly {
             self.count(PieceKind::Stairs),
             self.count(PieceKind::Turn),
             self.count(PieceKind::Intersection4),
+            self.count(PieceKind::Intersection5),
             self.count(PieceKind::Room),
         );
         if self.truncated {
@@ -725,9 +742,11 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         // linear chain: a straight segment, a stair and a turn each enqueue the one
         // segment after them (a turn along its exit facing,
         // `SmallTunnelTurn.addChildren:87-101`; a stair four blocks higher), while
-        // an intersection enqueues three — straight and both sides at `minY + 3`
-        // (`LayeredIntersection4.addChildren:93-95`). The queue is breadth-first, so
-        // an intersection's three continuations are placed before any deeper
+        // an intersection4 enqueues three — straight and both sides at `minY + 3`
+        // (`LayeredIntersection4.addChildren:93-95`) — while an intersection5
+        // enqueues four, both sides at `minY` and both sides at `minY + 5`
+        // (`LayeredIntersection5.addChildren:90-93`). The queue is breadth-first, so
+        // an intersection's continuations are placed before any deeper
         // descendants, and `run_segments` bounds the run as a whole: continuations
         // count towards the 9, as slice 8's bound did for a linear run. With no
         // intersection queued this is exactly the old linear loop — one pending
@@ -763,18 +782,21 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 }
                 let chain = segment.chain;
                 // `generateAndAddSmallTunnelPiece`'s roll order
-                // (`BetterMineshaftGenerator.java:63-103`): an intersection at
+                // (`BetterMineshaftGenerator.java:63-103`): an intersection4 at
                 // `>= 90` past the third segment and before the last two, then a
                 // stair at `>= 80`, then a turn at `>= 70` past the third segment,
-                // else a straight branch. An intersection additionally needs room
-                // for itself and its three continuations inside the run's total
-                // bound; otherwise the roll falls through to the stair branch,
-                // exactly as upstream's `else if` chain does when its guard fails.
-                // Upstream's turn has no last-segment guard of its own, but the
-                // segment at `chainLength > 9 - 2` is the end-of-chain piece, so a
-                // turn is always followed by at least that piece; the port's nine
-                // segments are all tunnel pieces, so a turn here also needs a
-                // successor segment inside the bound.
+                // then an intersection5 at `>= 60` past the third segment and
+                // before the last two (`:87-94`), else a straight branch. An
+                // intersection additionally needs room for itself and its
+                // continuations inside the run's total bound — itself + 3 for
+                // intersection4, itself + 4 for intersection5; otherwise the
+                // roll falls through exactly as upstream's `else if` chain does
+                // when its guard fails. Upstream's turn has no last-segment
+                // guard of its own, but the segment at `chainLength > 9 - 2` is
+                // the end-of-chain piece, so a turn is always followed by at
+                // least that piece; the port's nine segments are all tunnel
+                // pieces, so a turn here also needs a successor segment inside
+                // the bound.
                 let roll = random.next_i32(100);
                 let intersection = roll >= INTERSECTION4_ROLL_MIN
                     && chain > 2
@@ -786,6 +808,13 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     && roll >= TURN_ROLL_MIN
                     && chain > 2
                     && chain + 1 < MAX_BRANCH_SEGMENTS;
+                let intersection5 = !intersection
+                    && !stairs
+                    && !turn
+                    && roll >= INTERSECTION5_ROLL_MIN
+                    && chain > 2
+                    && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
+                    && run_segments + reserved + 5 <= MAX_BRANCH_SEGMENTS;
                 let turn_direction = if turn {
                     Some(if random.next_bool() {
                         TurnDirection::Left
@@ -797,6 +826,8 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 };
                 let dims = if intersection {
                     INTERSECTION4_DIMS
+                } else if intersection5 {
+                    INTERSECTION5_DIMS
                 } else if stairs {
                     STAIRS_DIMS
                 } else if turn {
@@ -804,9 +835,12 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 } else {
                     BRANCH_DIMS
                 };
-                // An intersection sits three blocks below the floor it is entered
+                // An intersection4 sits three blocks below the floor it is entered
                 // at (`determineBoxPosition`: `y - 3`), so its continuations at
-                // `minY + 3` resume on the incoming floor.
+                // `minY + 3` resume on the incoming floor. An intersection5 has
+                // no such dip (`LayeredIntersection5.determineBoxPosition:50`
+                // takes `y`): entered at its own floor, its lower continuations
+                // resume there and its upper ones one floor (five) above.
                 let mut near = segment.near;
                 if intersection {
                     near[1] -= INTERSECTION_SIDE_RISE;
@@ -821,6 +855,8 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 let branch = PieceSpec {
                     kind: if intersection {
                         PieceKind::Intersection4
+                    } else if intersection5 {
+                        PieceKind::Intersection5
                     } else if stairs {
                         PieceKind::Stairs
                     } else if turn {
@@ -844,6 +880,19 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 if intersection {
                     for (cont_near, cont_facing) in
                         intersection_continuations(&branch_box, segment.facing)
+                    {
+                        pending.push_back(PendingSegment {
+                            near: cont_near,
+                            facing: cont_facing,
+                            chain: chain + 1,
+                            first: false,
+                            reserved: true,
+                        });
+                        reserved += 1;
+                    }
+                } else if intersection5 {
+                    for (cont_near, cont_facing) in
+                        intersection5_continuations(&branch_box, segment.facing)
                     {
                         pending.push_back(PendingSegment {
                             near: cont_near,
@@ -968,6 +1017,22 @@ fn intersection_continuations(bounds: &Box3, facing: Facing) -> [([i32; 3], Faci
             right_of(facing),
         ),
         (exit_near(bounds, left_of(facing), floor_y), left_of(facing)),
+    ]
+}
+
+/// An intersection5's four continuations (`LayeredIntersection5.addChildren`):
+/// down each side at its own floor and down each side again one floor (five
+/// blocks) up — there is no straight continuation. Every one starts one block
+/// past the intersection box on its own axis, as upstream's `maxX() + 1` /
+/// `minX() - 1` (for north/south) do.
+fn intersection5_continuations(bounds: &Box3, facing: Facing) -> [([i32; 3], Facing); 4] {
+    let lower = bounds.min[1];
+    let upper = bounds.min[1] + INTERSECTION5_UPPER_RISE;
+    [
+        (exit_near(bounds, right_of(facing), lower), right_of(facing)),
+        (exit_near(bounds, left_of(facing), lower), left_of(facing)),
+        (exit_near(bounds, right_of(facing), upper), right_of(facing)),
+        (exit_near(bounds, left_of(facing), upper), left_of(facing)),
     ]
 }
 
@@ -1531,12 +1596,12 @@ mod tests {
         assert!(assembly.refusal.is_none());
         assert_eq!(assembly.count(PieceKind::Entrance), 1);
         assert_eq!(assembly.count(PieceKind::Corridor), 4);
-        assert_eq!(assembly.count(PieceKind::Branch), 8);
+        assert_eq!(assembly.count(PieceKind::Branch), 6);
         assert_eq!(assembly.count(PieceKind::Stairs), 1);
         assert_eq!(assembly.count(PieceKind::Room), 1);
         assert_eq!(
             assembly.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 8, stairs 1, turns 0, intersections 0, room 1)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 1, turns 1, intersections 0, intersections5 1, room 1)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -1771,7 +1836,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, room 1)"
+            "17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2053,6 +2118,15 @@ mod tests {
                 (right_of(previous.facing), floor),
                 (left_of(previous.facing), floor),
             ]
+        } else if previous.kind == PieceKind::Intersection5 {
+            let lower = previous.bounds.min[1];
+            let upper = lower + INTERSECTION5_UPPER_RISE;
+            vec![
+                (right_of(previous.facing), lower),
+                (left_of(previous.facing), lower),
+                (right_of(previous.facing), upper),
+                (left_of(previous.facing), upper),
+            ]
         } else if let Some(direction) = previous.turn {
             vec![(
                 direction.exit_facing(previous.facing),
@@ -2090,7 +2164,11 @@ mod tests {
     fn is_run_piece(piece: &PieceSpec) -> bool {
         matches!(
             piece.kind,
-            PieceKind::Branch | PieceKind::Stairs | PieceKind::Turn | PieceKind::Intersection4
+            PieceKind::Branch
+                | PieceKind::Stairs
+                | PieceKind::Turn
+                | PieceKind::Intersection4
+                | PieceKind::Intersection5
         )
     }
 
@@ -2269,7 +2347,7 @@ mod tests {
             for piece in &assembly.pieces {
                 if matches!(
                     piece.kind.name(),
-                    "branch" | "stairs" | "turn" | "intersection4"
+                    "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
                 ) {
                     run_total += 1;
                     assert!(
@@ -2295,7 +2373,7 @@ mod tests {
                 for next in &assembly.pieces[index + 1..] {
                     if !matches!(
                         next.kind.name(),
-                        "branch" | "stairs" | "turn" | "intersection4"
+                        "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
                     ) {
                         continue;
                     }
@@ -2319,6 +2397,88 @@ mod tests {
         assert!(
             found > 0,
             "no seed in 0..1000 placed an intersection with three contiguous continuations"
+        );
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_an_intersection5_whose_four_continuations_are_contiguous_at_both_bands() {
+        // `LayeredIntersection5` (`BetterMineshaftGenerator.java:87-94`, roll `>= 60`
+        // after the turn branch): `addChildren` spawns FOUR continuations — down
+        // each side at `minY` and down each side again at `minY + 5`
+        // (`LayeredIntersection5.java:90-93` for north/south), no straight one.
+        // Each continuation must start one block past the intersection box on
+        // its own axis, at its band, and the run's total segment count,
+        // continuations included, must stay within the 9-segment bound with the
+        // intersection's own slot plus its four continuations reserved (itself
+        // + 4 <= 9). There is no intersection5 kind yet, so this fails by
+        // construction before it is implemented.
+        let reached = |piece: &PieceSpec, facing: Facing| match facing {
+            Facing::South | Facing::East => piece.bounds.min[facing.axis()],
+            Facing::North | Facing::West => piece.bounds.max[facing.axis()],
+        };
+        let past_far_face = |piece: &PieceSpec, facing: Facing| match facing {
+            Facing::South | Facing::East => piece.bounds.max[facing.axis()] + 1,
+            Facing::North | Facing::West => piece.bounds.min[facing.axis()] - 1,
+        };
+        let mut found = 0;
+        for seed in 0..2000 {
+            let assembly = assemble_with(seed);
+            let mut run_total = 0;
+            for piece in &assembly.pieces {
+                if matches!(
+                    piece.kind.name(),
+                    "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                ) {
+                    run_total += 1;
+                    assert!(
+                        run_total <= MAX_BRANCH_SEGMENTS,
+                        "seed {seed}: run exceeds the 9-segment bound: {}",
+                        assembly.summary()
+                    );
+                } else {
+                    run_total = 0;
+                }
+            }
+            for (index, piece) in assembly.pieces.iter().enumerate() {
+                if piece.kind.name() != "intersection5" {
+                    continue;
+                }
+                assert_eq!(
+                    piece.bounds.span(),
+                    [5, 10, 5],
+                    "seed {seed}: intersection5 must be 5x10x5"
+                );
+                let continuations = [
+                    (right_of(piece.facing), piece.bounds.min[1]),
+                    (left_of(piece.facing), piece.bounds.min[1]),
+                    (right_of(piece.facing), piece.bounds.min[1] + 5),
+                    (left_of(piece.facing), piece.bounds.min[1] + 5),
+                ];
+                let mut matched = [false; 4];
+                for next in &assembly.pieces[index + 1..] {
+                    if !matches!(
+                        next.kind.name(),
+                        "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                    ) {
+                        continue;
+                    }
+                    for (slot, (facing, floor)) in continuations.iter().enumerate() {
+                        if next.facing == *facing
+                            && next.bounds.min[1] == *floor
+                            && reached(next, *facing) == past_far_face(piece, *facing)
+                        {
+                            matched[slot] = true;
+                        }
+                    }
+                }
+                if matched.iter().all(|flag| *flag) {
+                    found += 1;
+                }
+            }
+        }
+        assert!(
+            found > 0,
+            "no seed in 0..2000 placed an intersection5 with four contiguous continuations at both bands"
         );
     }
 

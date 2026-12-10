@@ -271,6 +271,7 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
             runtime::PieceKind::Branch => "branch",
             runtime::PieceKind::Turn => "turn",
             runtime::PieceKind::Intersection4 => "intersection",
+            runtime::PieceKind::Intersection5 => "intersection5",
             _ => continue,
         };
         let min = piece.bounds.min;
@@ -702,6 +703,46 @@ mod tests {
         assert!(
             assembly.summary().contains("intersections 1"),
             "{}",
+            assembly.summary()
+        );
+    }
+
+    #[test]
+    fn the_readout_names_each_intersection5_and_its_facing() {
+        // The in-game leg parses this line to find an intersection5's box and
+        // the facings its four continuations (both sides at minY and minY+5)
+        // leave by, so it must name both, under its own word.
+        let mut assembly = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        assembly.start = [3, -20, 3];
+        assembly.pieces = vec![runtime::PieceSpec {
+            kind: runtime::PieceKind::Intersection5,
+            bounds: runtime::Box3::new([3, -20, 3], [7, -11, 7]),
+            facing: runtime::Facing::East,
+            depth: 0,
+            openings: Vec::new(),
+            leg_variant: LegVariant::Edge,
+            turn: None,
+        }];
+        let lines = lines_for_start(&[0, 0], &assembly);
+        let line = lines
+            .iter()
+            .find(|line| line.contains(": intersection5 0"))
+            .expect("the readout names the intersection5");
+        assert!(
+            line.contains("box [3, -20, 3]..[7, -11, 7] facing east"),
+            "{line}"
+        );
+        assert!(
+            assembly.summary().contains("intersections5 1"),
+            "{}",
+            assembly.summary()
+        );
+        assert!(
+            assembly.summary().contains("intersections 0"),
+            "the two intersection kinds are counted separately: {}",
             assembly.summary()
         );
     }

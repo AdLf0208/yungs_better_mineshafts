@@ -16,9 +16,10 @@
 //! | `Stairs` | 5×9×5 | five descending slices, each with its floor and a rail that climbs the passage |
 //! | `Turn` | 5×5×5 | the square mid-chain turn: entry and exit openings, deterministic entry/corner/exit rails |
 //! | `Intersection4` | 7×9×7 | the layered crossing: a carved plus at two levels, walking sides, a dipping bottom rail run and a top side-to-side rail run |
+//! | `Intersection5` | 5×10×5 | the two-floor crossing: a carved lower floor and an upper floor five up, leg-randomizer pillars, a ladder between the floors, and a rail run on each level |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
 //!
-//! What is deliberately absent is in `notes.md`: layered intersections, ore deposits,
+//! What is deliberately absent is in `notes.md`: ore deposits,
 //! zombie-villager rooms, the terrain-driven surface tunnel, minecarts, chests/furnaces and the
 //! biome-specific decorations (`addBiomeDecorations` needs a configured-feature registry and a
 //! biome, neither of which a `PieceContext` exposes).
@@ -980,6 +981,97 @@ impl Piece {
         self.vines(ctx, w, d);
     }
 
+    /// `LayeredIntersection5.postProcess` (`:106-147`): a 5×10×5 crossing with
+    /// two floors — the run enters at the lower floor, and the upper floor sits
+    /// five blocks up, reached by a ladder at local `[2, 1..5, 3]`
+    /// (`:139-141`). The lower interior carves to local z=3 (the far wall
+    /// stays at the lower level), the upper floor's underside is a main-block
+    /// slab at y=5 with its interior opened, and four leg-randomizer pillars
+    /// stand at the interior columns. Rail shapes follow the piece's own
+    /// facings (the stair/turn/intersection4 defect fix): upstream hard-codes
+    /// `NORTH_SOUTH`/`EAST_WEST` for the lower run (`:121-126`) and a
+    /// `SOUTH`-facing ladder (`:140`) whatever the orientation. Biome
+    /// decorations are dropped (the established gap).
+    fn write_intersection5(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::INTERSECTION5_DIMS;
+        let (w, d) = (width - 1, depth - 1);
+        self.patch_shell(ctx, [width, height, depth]);
+        for x in 0..=w {
+            for z in 0..=d {
+                let state = if self.roll(ctx) < self.palette.replacement_rate {
+                    self.pick(ctx, &self.blocks.floor_random)
+                } else {
+                    self.blocks.main
+                };
+                self.set(ctx, [x, 0, z], state);
+            }
+        }
+        // The air fills (`:114-115`): the lower interior to one short of the
+        // far wall, and the far row at the upper level only.
+        self.carve(ctx, [0, 1, 0], [w, height - 2, d - 1]);
+        self.carve(ctx, [0, 5, d], [w, height - 2, d]);
+        // First-floor bottom: any air left in the lower floor is the main block (`:118`).
+        for x in 0..=w {
+            for z in 0..=d - 1 {
+                self.set_if_air(ctx, [x, 0, z], self.blocks.main);
+            }
+        }
+        // First-floor rails (`:121-126`): a half chance each — flat along the
+        // run on the centre line, then flat across it on the side row.
+        let centre = w / 2;
+        let side_facing = right_of(self.spec.facing);
+        for (cell, state) in [
+            ([centre, 1, 0], self.blocks.flat_rail(self.spec.facing)),
+            ([centre, 1, 1], self.blocks.flat_rail(self.spec.facing)),
+            ([0, 1, 2], self.blocks.flat_rail(side_facing)),
+            ([1, 1, 2], self.blocks.flat_rail(side_facing)),
+            ([w - 1, 1, 2], self.blocks.flat_rail(side_facing)),
+            ([w, 1, 2], self.blocks.flat_rail(side_facing)),
+        ] {
+            if self.roll(ctx) < 0.5 {
+                self.set(ctx, cell, state);
+            }
+        }
+        // Second-floor bottom (`:129-131`): a main-block slab at y=5 (half
+        // re-randomized), then its interior opened so the upper floor stands
+        // five blocks above the lower.
+        self.fill(ctx, [0, 5, 0], [w, 5, d], self.blocks.main);
+        for x in 0..=w {
+            for z in 0..=d {
+                if self.roll(ctx) < 0.5 {
+                    let picked = self.pick(ctx, &self.blocks.main_random);
+                    self.set(ctx, [x, 5, z], picked);
+                }
+            }
+        }
+        self.carve(ctx, [1, 5, 1], [w - 1, 5, d - 1]);
+        // Pillars (`:134-137`): the leg randomizer up the four interior
+        // columns, from the lower floor to just under the top.
+        for (x, z) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+            for y in 1..=height - 2 {
+                let picked = self.pick(ctx, &self.blocks.leg_random);
+                self.set(ctx, [x, y, z], picked);
+            }
+        }
+        // Ladders (`:139-141`): the inter-floor ladder, against the far wall,
+        // from the lower floor (y=1) up through the upper floor opening to
+        // y=5. Its facing follows the piece's facing, as the entrance ladder
+        // does, not upstream's hard-coded south.
+        for y in 1..=5 {
+            self.set(
+                ctx,
+                [centre, y, d - 1],
+                self.blocks.ladder(self.spec.facing),
+            );
+        }
+        self.vines(ctx, w, d);
+        // `generatePillarsOrChains` (`:149-153`): legs down from the pillar
+        // columns. The chain-up half is not replicated (as elsewhere).
+        for (x, z) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+            self.leg(ctx, x, z);
+        }
+    }
+
     /// `addVines` bounded to the turn box's own interior rows and columns.
     fn turn_vines(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
         let chance = self.palette.decorations.vine;
@@ -1089,6 +1181,7 @@ impl StructurePiece for Piece {
             PieceKind::Stairs => self.write_stairs(ctx),
             PieceKind::Turn => self.write_turn(ctx),
             PieceKind::Intersection4 => self.write_intersection4(ctx),
+            PieceKind::Intersection5 => self.write_intersection5(ctx),
             PieceKind::Room => self.write_room(ctx),
         }
         Ok(())
@@ -1618,6 +1711,25 @@ mod tests {
         assert_eq!(spec.kind, PieceKind::Intersection4);
         assert_eq!(spec.facing, Facing::East);
         assert_eq!(spec.bounds.span(), runtime::INTERSECTION4_DIMS);
+        assert_eq!(spec.turn, None);
+    }
+
+    #[test]
+    fn a_saved_intersection5_loads_from_the_old_tag_shape_with_no_new_fields() {
+        // An intersection5 needs nothing beyond the fields every piece already
+        // saved (kind/facing/depth/BB/palette): its box and facing determine
+        // the 5x10x5 two-floor writer, so no new saved field is introduced and
+        // a tag in the pre-intersection5 shape loads unchanged.
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("intersection5".into()));
+        tag.insert("facing".into(), Tag::String("north".into()));
+        tag.insert("depth".into(), Tag::Int(1));
+        tag.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 14, -11, 34]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the intersection5 piece decodes");
+        assert_eq!(spec.kind, PieceKind::Intersection5);
+        assert_eq!(spec.facing, Facing::North);
+        assert_eq!(spec.bounds.span(), runtime::INTERSECTION5_DIMS);
         assert_eq!(spec.turn, None);
     }
 
