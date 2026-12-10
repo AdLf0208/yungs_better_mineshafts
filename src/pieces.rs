@@ -14,9 +14,10 @@
 //! | `Corridor` | 9×8×24 | randomized walls, plank/randomized floor, vaulted carve, fence supports on the covered cells, corridor legs (`edge`/`inner`) with hanging support beams between them, rails, hanging lanterns, gravel piles, vines |
 //! | `Branch` | 5×5×8 | the same at small scale, with a torch-free, support-and-rail run |
 //! | `Stairs` | 5×9×5 | five descending slices, each with its floor and a rail that climbs the passage |
+//! | `Turn` | 5×5×5 | the square mid-chain turn: entry and exit openings, deterministic entry/corner/exit rails |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
 //!
-//! What is deliberately absent is in `notes.md`: turns, layered intersections, ore deposits,
+//! What is deliberately absent is in `notes.md`: layered intersections, ore deposits,
 //! zombie-villager rooms, the terrain-driven surface tunnel, minecarts, chests/furnaces and the
 //! biome-specific decorations (`addBiomeDecorations` needs a configured-feature registry and a
 //! biome, neither of which a `PieceContext` exposes).
@@ -30,7 +31,7 @@ use mod_api::{
 
 use crate::runtime::{
     self, BlockRef, Box3, Facing, LegVariant, Opening, Palette, PieceKind, PieceSpec, Randomizer,
-    Weighted,
+    TurnDirection, Weighted,
 };
 
 /// How far a leg reaches down before the port stops looking for ground.
@@ -98,7 +99,12 @@ pub struct Resolved {
     pub ascending_rails: [BlockState; 4],
     /// The powered ascending rail for the same four directions.
     pub powered_ascending_rails: [BlockState; 4],
+    /// The curved rails a turn's corner cell carries, in [`CURVED_SHAPES`] order.
+    pub curved_rails: [BlockState; 4],
 }
+
+/// The four curved rail shapes, in the order `Resolved::curved_rails` holds them.
+const CURVED_SHAPES: [&str; 4] = ["north_east", "north_west", "south_east", "south_west"];
 
 /// The four ladder states, in [`Facing`] order.
 const LADDER_FACINGS: [Facing; 4] = [Facing::South, Facing::West, Facing::North, Facing::East];
@@ -129,6 +135,25 @@ impl Resolved {
     /// The powered rail the first step carries, in the same direction.
     pub fn powered_stair_rail(&self, facing: Facing) -> BlockState {
         self.powered_ascending_rails[facing_index(facing)]
+    }
+
+    /// The curved rail a turn's corner carries, joining its entry and exit arms.
+    pub fn turn_corner_rail(&self, incoming: Facing, exit: Facing) -> BlockState {
+        let shape = runtime::turn_corner_shape(incoming, exit);
+        let index = CURVED_SHAPES
+            .iter()
+            .position(|candidate| *candidate == shape)
+            .unwrap_or(0);
+        self.curved_rails[index]
+    }
+
+    /// The flat rail along a run facing `facing`.
+    pub fn flat_rail(&self, facing: Facing) -> BlockState {
+        if facing.axis() == 2 {
+            self.flat_rails[0]
+        } else {
+            self.flat_rails[1]
+        }
     }
 }
 
@@ -180,6 +205,13 @@ pub fn resolve(
         ))?,
         state(&BlockRef::with("minecraft:rail", &[("shape", "east_west")]))?,
     ];
+    let mut curved_rails = Vec::new();
+    for shape in CURVED_SHAPES {
+        curved_rails.push(state(&BlockRef::with(
+            "minecraft:rail",
+            &[("shape", shape)],
+        ))?);
+    }
     let [
         air,
         cobweb,
@@ -228,6 +260,9 @@ pub fn resolve(
                 )
             },
         )?,
+        curved_rails: <[BlockState; 4]>::try_from(curved_rails).map_err(|_| {
+            StructureError("bettermineshafts: the curved rail table is the wrong length".into())
+        })?,
     })
 }
 
@@ -781,6 +816,98 @@ impl Piece {
         }
     }
 
+    /// `SmallTunnelTurn.postProcess`: a 5×5×5 square the run enters along its facing
+    /// and leaves along the turned direction. The interior carves to local z=3 (the
+    /// far wall stays), the exit wall on the turned side opens, and the rails are
+    /// deterministic: flat along the entry, a curved corner joining the arms, flat
+    /// along the exit (`:120-154`). The corner shape follows the piece's own
+    /// facings (see `runtime::turn_corner_shape`'s upstream-defect note).
+    fn write_turn(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::TURN_DIMS;
+        let (w, d) = (width - 1, depth - 1);
+        self.patch_shell(ctx, [width, height, depth]);
+        for x in 1..w {
+            for z in 0..=d {
+                let state = if self.roll(ctx) < self.palette.replacement_rate {
+                    self.pick(ctx, &self.blocks.floor_random)
+                } else {
+                    self.blocks.main
+                };
+                self.set(ctx, [x, 0, z], state);
+            }
+        }
+        // The carved interior: three wide, floor+1 .. floor+3 high, from the entry
+        // face to one block short of the far wall.
+        self.carve(ctx, [1, 1, 0], [w - 1, height - 2, d - 1]);
+        for x in 1..w {
+            for z in 0..=d {
+                self.set_if_air(ctx, [x, 0, z], self.blocks.main);
+            }
+        }
+        let Some(direction) = self.spec.turn else {
+            return;
+        };
+        let exit = direction.exit_facing(self.spec.facing);
+        // Local x runs along the facing's secondary axis, toward its positive step.
+        let secondary_axis = if self.spec.facing.right()[0] != 0 {
+            0
+        } else {
+            2
+        };
+        let exit_x = if exit.step()[secondary_axis] > 0 {
+            w
+        } else {
+            0
+        };
+        // Open the exit wall at the same height as the interior, and floor it.
+        self.carve(ctx, [exit_x, 1, 1], [exit_x, height - 2, d - 1]);
+        for z in 1..=d - 1 {
+            self.set_if_air(ctx, [exit_x, 0, z], self.blocks.main);
+        }
+        // Deterministic rails: entry flat, corner curved, exit flat.
+        let centre = w / 2;
+        self.set(ctx, [centre, 1, 0], self.blocks.flat_rail(self.spec.facing));
+        self.set(ctx, [centre, 1, 1], self.blocks.flat_rail(self.spec.facing));
+        self.set(
+            ctx,
+            [centre, 1, 2],
+            self.blocks.turn_corner_rail(self.spec.facing, exit),
+        );
+        let exit_cells = if exit_x == 0 {
+            [centre - 1, exit_x]
+        } else {
+            [centre + 1, exit_x]
+        };
+        for x in exit_cells {
+            self.set(ctx, [x, 1, 2], self.blocks.flat_rail(exit));
+        }
+        self.turn_vines(ctx, w, d);
+    }
+
+    /// `addVines` bounded to the turn box's own interior rows and columns.
+    fn turn_vines(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
+        let chance = self.palette.decorations.vine;
+        if chance <= 0.0 {
+            return;
+        }
+        let right = right_of(self.spec.facing);
+        for y in 1..=runtime::TURN_DIMS[1] - 2 {
+            for z in 1..=d - 1 {
+                for (x, against) in [(1, right.opposite()), (w - 1, right)] {
+                    if self.roll(ctx) >= chance {
+                        continue;
+                    }
+                    let neighbour = self
+                        .get(ctx, [if x == 1 { 0 } else { w }, y, z])
+                        .is_some_and(|state| !ctx.is_air(state));
+                    if neighbour && self.is_air_mut(ctx, [x, y, z]) {
+                        self.set(ctx, [x, y, z], self.blocks.vine(against));
+                    }
+                }
+            }
+        }
+    }
+
     fn write_room(&self, ctx: &mut dyn PieceContext) {
         let [width, height, depth] = runtime::ROOM_DIMS;
         let (w, d) = (width - 1, depth - 1);
@@ -864,6 +991,7 @@ impl StructurePiece for Piece {
             PieceKind::Corridor => self.write_corridor(ctx),
             PieceKind::Branch => self.write_branch(ctx),
             PieceKind::Stairs => self.write_stairs(ctx),
+            PieceKind::Turn => self.write_turn(ctx),
             PieceKind::Room => self.write_room(ctx),
         }
         Ok(())
@@ -873,6 +1001,11 @@ impl StructurePiece for Piece {
         tag.insert("kind".into(), Tag::String(self.spec.kind.name().into()));
         tag.insert("facing".into(), Tag::String(self.spec.facing.name().into()));
         tag.insert("depth".into(), Tag::Int(self.spec.depth));
+        // Turn pieces only: the direction the run leaves by. A piece saved before
+        // the turn kind existed has no `turn` field and still loads (as `None`).
+        if let Some(direction) = self.spec.turn {
+            tag.insert("turn".into(), Tag::String(direction.name().into()));
+        }
         let openings: Vec<Tag> = self
             .spec
             .openings
@@ -984,6 +1117,25 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             openings.push(Opening { along, len, side });
         }
     }
+    // The turn direction is additive: a tag saved before the turn kind existed
+    // has no `turn` field and loads as `None`; a present-but-unknown value is a
+    // typed error, never a guess.
+    let turn = match root.get("turn") {
+        None => None,
+        Some(Tag::String(name)) => Some(
+            name.to_string()
+                .ok()
+                .and_then(|name| TurnDirection::from_name(&name))
+                .ok_or_else(|| {
+                    StructureError("bettermineshafts: a saved piece names an unknown turn".into())
+                })?,
+        ),
+        Some(_) => {
+            return Err(StructureError(
+                "bettermineshafts: a saved turn is not a string".into(),
+            ));
+        }
+    };
     let palette = root
         .get("palette")
         .ok_or_else(|| StructureError("bettermineshafts: a saved piece has no palette".into()))
@@ -998,6 +1150,7 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             // A loaded piece takes its leg line from its own saved palette, so a save/load keeps
             // the column the config chose.
             leg_variant: palette.leg_variant,
+            turn,
         },
         palette,
     ))
@@ -1318,6 +1471,38 @@ mod tests {
             assert!(opening.len > 0 && opening.along + opening.len <= depth);
         }
         assert_eq!(spec.openings.len(), 2, "an empty length is dropped");
+    }
+
+    #[test]
+    fn a_saved_turn_reads_its_direction_back_and_an_old_save_without_one_still_loads() {
+        // A turn piece saved at 0.2.6 carries `turn`; a piece saved before the turn
+        // kind existed carries no such field and must still load (as `None`).
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("turn".into()));
+        tag.insert("facing".into(), Tag::String("south".into()));
+        tag.insert("turn".into(), Tag::String("left".into()));
+        tag.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 14, -16, 34]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the turn piece decodes");
+        assert_eq!(spec.kind, PieceKind::Turn);
+        assert_eq!(spec.turn, Some(TurnDirection::Left));
+        assert_eq!(
+            spec.turn.map(|d| d.exit_facing(spec.facing)),
+            Some(Facing::East)
+        );
+
+        // The old shape: no `turn` key at all.
+        let mut old = Compound::new();
+        old.insert("kind".into(), Tag::String("branch".into()));
+        old.insert("facing".into(), Tag::String("south".into()));
+        old.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 14, -16, 37]));
+        old.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&old).expect("an old save still loads");
+        assert_eq!(spec.turn, None);
+
+        // A present but unknown direction is a typed error, not a default.
+        tag.insert("turn".into(), Tag::String("backwards".into()));
+        assert!(piece_from_tag(&tag).is_err(), "an unknown turn must refuse");
     }
 
     #[test]

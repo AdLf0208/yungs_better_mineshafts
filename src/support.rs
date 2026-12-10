@@ -269,12 +269,23 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
         let word = match piece.kind {
             runtime::PieceKind::Stairs => "stair",
             runtime::PieceKind::Branch => "branch",
+            runtime::PieceKind::Turn => "turn",
             _ => continue,
         };
         let min = piece.bounds.min;
         let max = piece.bounds.max;
+        // A turn line also names the way it leaves, so a reader can find the
+        // post-turn segment's facing without re-deriving the turn table.
+        let suffix = match piece.turn {
+            Some(direction) => format!(
+                " turn {} exits {}",
+                direction.name(),
+                direction.exit_facing(piece.facing).name()
+            ),
+            None => String::new(),
+        };
         lines.push(format!(
-            "{}: {word} {index} box [{}, {}, {}]..[{}, {}, {}] facing {}",
+            "{}: {word} {index} box [{}, {}, {}]..[{}, {}, {}] facing {}{suffix}",
             runtime::MOD_ID,
             min[0],
             min[1],
@@ -600,6 +611,7 @@ mod tests {
             depth: 0,
             openings: Vec::new(),
             leg_variant: LegVariant::Inner,
+            turn: None,
         }];
         let lines = lines_for_start(&[0, 0], &inner);
         let corridor = lines
@@ -621,6 +633,41 @@ mod tests {
         assert_ne!(
             corridor, &edge_line,
             "the two variants must not print the same leg columns"
+        );
+    }
+
+    #[test]
+    fn the_readout_names_each_turn_and_the_way_it_leaves() {
+        // The in-game leg parses this line to find a turn's box and the facing its
+        // run continues along, so the line must name both, from the piece itself.
+        let mut assembly = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        assembly.start = [3, -20, 3];
+        assembly.pieces = vec![runtime::PieceSpec {
+            kind: runtime::PieceKind::Turn,
+            bounds: runtime::Box3::new([3, -20, 3], [7, -16, 7]),
+            facing: runtime::Facing::South,
+            depth: 0,
+            openings: Vec::new(),
+            leg_variant: LegVariant::Edge,
+            turn: Some(runtime::TurnDirection::Left),
+        }];
+        let lines = lines_for_start(&[0, 0], &assembly);
+        let turn = lines
+            .iter()
+            .find(|line| line.contains(": turn 0"))
+            .expect("the readout names the turn");
+        assert!(
+            turn.contains("box [3, -20, 3]..[7, -16, 7] facing south turn left exits east"),
+            "{turn}"
+        );
+        assert_eq!(assembly.count(runtime::PieceKind::Turn), 1);
+        assert!(
+            assembly.summary().contains("turns 1"),
+            "{}",
+            assembly.summary()
         );
     }
 

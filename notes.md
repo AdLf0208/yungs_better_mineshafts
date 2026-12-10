@@ -1222,3 +1222,162 @@ demanding an impossible turn count keeps the leg red-capable.
 After that: layered intersections 4/5, ore deposits and the zombie-villager room (upstream's
 chain-end pieces at `chainLength > 9 - 2`) with their entities; the biome decorations stay
 `blocked(no-biome-or-feature-placement)`.
+
+## Slice 9 — mid-chain turns (`SmallTunnelTurn`, 0.2.6), 2026-12-10
+
+**Taken from slice 8's `## Next slice` above** (quoted there): *"**Turns mid-chain**
+(`SmallTunnelTurn`, `BetterMineshaftGenerator.java:79-86` …) — one new `PieceKind` + writer, a
+turn-direction field in the saved tag, and a `turn` readout line in `/bettermineshafts last`"*.
+Version **0.2.5 → 0.2.6** at the unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins `e59da909…`), `content`/`deep`, LGPL-3.0-only rank 1.
+
+### Upstream (cited, shallow clone `YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83`, deleted after)
+
+- `SmallTunnelTurn.java:43-46` — 5×5×5 (`SECONDARY/Y/MAIN_AXIS_LEN = 5`).
+- `:26-40` — `TurnDirection { LEFT(0), RIGHT(1) }`; `:57-61` — chosen by
+  `randomSource.nextBoolean() ? LEFT : RIGHT`; `:63-67` — saved as int `TurnDirection`.
+- `:80-102` (`addChildren`) — the next segment continues along
+  `getCounterClockWise()` (LEFT) / `getClockWise()` (RIGHT) from the turn box's exit face.
+- `:105-140` (`postProcess`) — randomized shell/floor, interior carve `1..3 × 1..3 × 0..3`,
+  deterministic rails: entry at local `[2,1,0..1]`, corner at `[2,1,2]`, exit rails toward
+  the turned side (`:142-154`).
+- `BetterMineshaftGenerator.java:71-86` — roll order: stairs `>= 80`, then turn
+  `rand >= 70 && chainLength > 2`. (Intersections at `>= 90`/`>= 60` are the port's recorded
+  gaps; the stairs branch keeps the port's existing precedence over `>= 90`.)
+
+### Port chain writers (cited)
+
+- `src/runtime.rs::assemble` — the branch loop now draws the roll once per segment:
+  stairs `>= 80`, else turn `>= 70 && chain > 2 && chain + 1 < MAX_BRANCH_SEGMENTS`, else
+  branch. A turn draws one extra boolean (`Roll::next_bool`, upstream's `nextBoolean`).
+  `post_turn_near` places the successor one block past the turn box's exit face,
+  centred on the turn box along the incoming axis, so a 5-wide successor aligns.
+- `src/pieces.rs::write_turn` — patch shell, floor randomizer, interior carve to local
+  z=3 (far wall stays), exit wall opened on the turned side and floored, deterministic
+  rails (entry flat along incoming, curved corner, exit flat along exit), bounded vines.
+- `src/support.rs::lines_for_start` — a `turn` line beside branch/stair:
+  `turn {index} box […]..[…] facing {incoming} turn {left|right} exits {exit}`.
+
+**Deviation (successor guard):** upstream's turn has no last-segment guard because the
+segment after it is the end-of-chain piece (`chainLength > 9 - 2`); the port's nine
+segments are all tunnel pieces, so `chain + 1 < 9` keeps a turn from ending a run with
+no continuing segment. Recorded here; the end-of-chain pieces remain a gap.
+
+### Upstream defect fixed (adopted)
+
+**Every turn corner was `SOUTH_WEST`/`SOUTH_EAST` with `EAST_WEST` exit rails.**
+`SmallTunnelTurn.generateLeftTurn/generateRightTurn` (`:142-154`) hard-code those shapes
+whatever the piece's facing (the `generateLeft/RightTurn` choice itself swaps by
+direction), so for most facings the corner joins the wrong arms and the exit rail runs
+perpendicular to its passage — the same defect class as the stair rails (slice 3).
+
+- **What the port does instead:** `runtime::turn_corner_shape(incoming, exit)` joins the
+  entry arm (opposite the incoming facing) to the exit arm, and the exit rails are flat
+  along the exit facing. All eight combinations are pinned by
+  `the_turn_corner_rail_joins_the_entry_arm_to_the_exit_arm`.
+- **What a user notices:** a turn's rails connect entry to exit on every facing (in game:
+  `shape=south_west` for an east→south turn, leg J below).
+- **Worth an upstream report?** Yes, same shape as the stair one; not filed (campaign rule).
+
+### Saved tag (backward-readable, measured)
+
+`PieceSpec.turn: Option<TurnDirection>`; only turn pieces write the `turn` string field
+(`left`/`right`) beside `kind`/`facing`/`depth`. `piece_from_tag` reads a missing field
+as `None` — a piece saved before 0.2.6 still loads — and a present-but-unknown value is
+a typed `StructureError`, never a default. Test:
+`a_saved_turn_reads_its_direction_back_and_an_old_save_without_one_still_loads`
+(round-trip, old shape without the key, unknown value refuses).
+
+### TDD
+
+Red first (`evidence/bettermineshafts/turn-red.log`, remote runner, exit 101):
+`a_seed_sweep_finds_a_post_turn_segment_continuing_along_the_new_facing` — seeds 0..200
+demanding a turn whose following segment faces the new direction, contiguous on the exit
+axis at the same band: *"no seed in 0..200 placed a turn followed by a continuing
+segment"*. Green after the implementation: **40 passed, 0 failed** (four new tests:
+the seed sweep, the corner-shape table, the saved-turn round-trip/old-save test, the
+turn readout line). The two older run tests were generalised to treat a turn as a chain
+segment (heading after a turn is its exit facing; only a stair lifts the run), which is
+upstream's chain accounting.
+
+**Pinned summaries moved** because a turn consumes one extra draw: the probe is now
+`24 pieces (entrance 1, corridor 4, branch 11, stairs 6, turns 1, room 1)` (was 15);
+seed 320 is unchanged apart from the new `turns 0` field:
+`15 pieces (entrance 1, corridor 4, branch 8, stairs 1, turns 0, room 1)`.
+
+### Verification (this job, 2026-12-10; `BUILD_LOCAL` unset, compiles remote-forwarded)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **40 passed, 0 failed** (red in `turn-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **79,870 B**, SHA-256 `914df5d9de40f58dce8f17c03e0d63cfbb9768b1c96d4a2cf3348136c14f5a95`, **42 entries**, version **0.2.6** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`; on the remote runner `fits` needs `HORIZON_SDK_BASE=…/ports/_shared/sdk/11cd443/channel` inside the command — without it the remote answers "no SDK release for a build starting 11cd443") |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| ladder log | `evidence/bettermineshafts/turn-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–J) | **PASS + `E2E EXIT:0`** (`e2e-turn-default.log`): leg J found a turn at chunk 62,63 (`14 pieces … turns 1`), facing east exits south; turn box `[1037,22,1096]..[1041,26,1100]` held **1 curved rail, `shape=south_west` at 1039 23 1098**; post-turn box `[1037,22,1101]..[1041,26,1108]` facing south: **oak_planks=65 rail=5**, and `ctl block 1039 23 1103 -> minecraft:rail` inside it |
+| e2e `SELFTEST=6` | **FAIL + `E2E EXIT:1`** (`e2e-turn-selftest6.log`): demanded 100000 turn junctions; full sweep found **47** — `FAIL: no placed start showed a 100000 turn junction continuing along its exit facing (found 47)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-turn-control.log`): id refused, ladder/rail/planks/ice/fence all 0 |
+| prior legs | A–I green in the same default run (probe readout with the new pinned summary, ice palette, stair rail, room bricks/decorations, hanging beam, branch run all re-asserted) |
+
+No screenshot was taken this slice: the claim is about piece boxes and scanned counts,
+and the parsed `ctl blocks` numbers are the evidence (stated per the vision ruling —
+no rendered output is claimed).
+
+**Harness defect fixed while gating:** the first default run's leg J found 0 junctions
+over ~225 placements. Root cause was in the leg's own parser, not the mod: contiguity
+was tested against the turn box's extent on its *incoming* axis instead of the *exit*
+axis. Fixed to use the turn box's `px/pz` extent on the exit axis and verified offline
+against a synthetic readout (`FOUND=1`) before the rerun; the failing capture was
+overwritten by the successful rerun at the same evidence path.
+
+### Changelog — 0.2.6
+
+- **New:** mid-chain turns (`SmallTunnelTurn`) — a 5×5×5 `Turn` piece placed by the
+  branch chain's roll (`>= 70`, past segment 3), leaving the run along the turned
+  facing with deterministic entry/corner/exit rails; the corner shape follows the
+  piece's facings (upstream-defect fix above).
+- **New:** the turn direction is saved per piece (`turn` field; old saves without it
+  still load) and `/bettermineshafts last` prints a `turn … exits …` line per turn.
+- **Known gaps** unchanged apart from turns: layered intersections 4/5, ore deposits
+  and zombie-villager rooms (upstream's end-of-chain pieces), surface tunnel, biome
+  decorations; minecarts/chests/furnaces; vanilla mineshafts still generate.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **turns mid-chain (`SmallTunnelTurn`)** | tested — unit seed sweep (post-turn segment continues along the new facing, contiguous, same band; red before the writer); leg J: turn box parsed from `/bettermineshafts last`, curved corner rail read back with its expected shape, post-turn box scanned (`oak_planks=65 rail=5`) and one cell read back with `ctl block`; `SELFTEST=6` counterfactual FAIL (47 junctions seen vs 100000 demanded) |
+| layered intersections 4/5, ore deposits, zombie-villager room | not ported — still the next families (they are also upstream's chain-end pieces) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces, barrels | not ported — needs `block_entity`/`entity` payloads |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Layered intersections 4/5** (`LayeredIntersection4.java` 7×9×7, `LayeredIntersection5`
+likewise; roll table `BetterMineshaftGenerator.java:63-70` `rand >= 90 && chainLength > 2 &&
+chainLength < 9 - 2` for I4, `:87-94` `rand >= 60` for I5) — the remaining mid-chain piece
+kinds. They fit the `content`/`deep` tier but need one generalisation first: upstream's
+`addChildren` spawns *three* continuations from one intersection (straight plus both
+sides, at `minY + 3`), while the port's branch run is a single linear chain — so the
+slice is: replace the linear run loop with a pending-segment worklist in
+`runtime::assemble`, add `PieceKind::Intersection4` (then 5) + writer, unchanged saved
+tag (no new fields), and a readout line per intersection.
+
+The fail-capable assertions: (unit) a seed sweep finds a run containing an intersection
+whose three continuations are each contiguous with the intersection box (straight along
+its facing, sides along theirs, `+3` band) and the run's total segment count stays
+within the 9-segment bound counting continuations; (in game) parse the intersection's
+box from `/bettermineshafts last`, scan it and one side continuation's box with
+`ctl blocks` for the intersection's carved crossing and the continuation's
+planks/rails, read one cell back at its own coordinate. `SELFTEST=7` demanding an
+impossible intersection count keeps the leg red-capable.
+
+After that: ore deposits and the zombie-villager room (upstream's end-of-chain pieces
+at `chainLength > 9 - 2`) with their entities; the biome decorations stay
+`blocked(no-biome-or-feature-placement)`.

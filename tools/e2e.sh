@@ -11,8 +11,8 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `15 pieces (entrance 1, corridor 3, branch 5, stairs 4, room 2)` — the numbers
-#      `cargo test` pins in `src/runtime.rs::probe`, stairs included.
+#      `24 pieces (entrance 1, corridor 4, branch 11, stairs 6, turns 1, room 1)` — the numbers
+#      `cargo test` pins in `src/runtime.rs::probe`, stairs and turns included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
 #      carry is refused ("There is no structure with type …" at this pin).
@@ -55,7 +55,7 @@
 #                  which proves leg C's blocks came from this package.
 #   SELFTEST=1     leg F with a corrupted brick-floor expectation (1000 cells
 #                  instead of 30), which a placed room cannot satisfy: FAIL + EXIT:1.
-#   SELFTEST=2     leg A with a corrupted expectation (16 pieces instead of 15) —
+#   SELFTEST=2     leg A with a corrupted expectation (25 pieces instead of 24) —
 #                  the earlier counterfactual, kept so the readout stays fail-capable.
 #   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
 #                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
@@ -69,6 +69,12 @@
 #      branch/stair pieces at one base-height band (only a stair lifts the run, by four),
 #      and the run's union box is scanned with `ctl blocks` for the blocks its pieces wrote.
 #   SELFTEST=5    leg I demanding an impossible run length (100000): FAIL + EXIT:1.
+#   J. mid-chain turns (0.2.6): `/bettermineshafts last` prints every turn's box, its
+#      incoming facing and the facing it exits toward. A placed start must show a turn
+#      whose following segment continues along that exit facing, contiguous and at the
+#      same band; the turn box is scanned for its curved corner rail (read back at its
+#      own cell) and the post-turn box for the blocks its segment wrote.
+#   SELFTEST=6    leg J demanding an impossible turn-junction count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -332,8 +338,8 @@ launch bettermineshafts "$GAME"
 say "A: /bettermineshafts status"
 STATUS=$(ctl command "/bettermineshafts status" | chat_all)
 echo "$STATUS"
-EXPECTED_PIECES=15
-[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=16
+EXPECTED_PIECES=24
+[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=25
 # Leg F's counterfactual: no placed room writes 1000 brick cells, so SELFTEST=1 fails there.
 ROOM_BRICK_MIN=30
 [ "$SELFTEST" = 1 ] && ROOM_BRICK_MIN=1000
@@ -347,6 +353,9 @@ HANGING_MIN=1
 # Leg I's counterfactual: no placed start shows a 100000-segment branch run.
 BRANCH_RUN_MIN=4
 [ "$SELFTEST" = 5 ] && BRANCH_RUN_MIN=100000
+# Leg J's counterfactual: no placed start shows 100000 turn junctions.
+TURN_MIN=1
+[ "$SELFTEST" = 6 ] && TURN_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -829,9 +838,144 @@ case "$RUN_STATE" in
     *) fail "the run cell at $RUN_X $RUN_Y $RUN_Z reads $RUN_STATE" ;;
 esac
 
+say "J: a placed start's turn continues along its exit facing at the same band"
+# `/bettermineshafts last` prints branch/stair/turn boxes in chain order; a turn line
+# names its incoming facing and the facing it exits toward (`turn left exits east`).
+# A junction is good when the next printed run piece faces that exit direction, sits
+# at the turn's own minY (only a stair lifts a run), and starts one block past the
+# turn box on the exit axis. The turn box is then scanned for its curved corner rail
+# and the post-turn segment's box for the blocks that segment wrote.
+TURN_FOUND_N=0; TURN_CHUNK=""; TURN_IN=""; TURN_EXIT=""; TURN_BOX=""; POST_BOX=""; POST_FACING=""
+analyse_turn_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing tword tdir exword efacing
+    local p_kind="" p_facing="" p_exit="" p_y1=0 p_min=0 p_max=0
+    local px1=0 py1=0 pz1=0 px2=0 py2=0 pz2=0
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing tword tdir exword efacing <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in
+            south|north) ;;
+            east|west) ;;
+            *) continue ;;
+        esac
+        if [ "$p_kind" = "turn" ] && [ "$facing" = "$p_exit" ] && [ "$y1" = "$p_y1" ]; then
+            # Contiguity is along the EXIT axis: the turn box's extent on that
+            # axis (px/pz), not on its incoming axis.
+            local contiguous=0 cmin cmax
+            case "$facing" in
+                south) [ "$z1" = $((pz2 + 1)) ] && contiguous=1 ;;
+                east) [ "$x1" = $((px2 + 1)) ] && contiguous=1 ;;
+                north) [ "$z2" = $((pz1 - 1)) ] && contiguous=1 ;;
+                west) [ "$x2" = $((px1 - 1)) ] && contiguous=1 ;;
+            esac
+            if [ "$contiguous" = 1 ]; then
+                TURN_FOUND_N=$((TURN_FOUND_N + 1))
+                if [ -z "$TURN_CHUNK" ]; then
+                    TURN_CHUNK=$label; TURN_IN=$p_facing; TURN_EXIT=$p_exit
+                    TURN_BOX="$px1 $py1 $pz1 $px2 $py2 $pz2"
+                    POST_BOX="$x1 $y1 $z1 $x2 $y2 $z2"; POST_FACING=$facing
+                fi
+            fi
+        fi
+        p_kind=$kind; p_facing=$facing; p_exit=${efacing:-}; p_y1=$y1
+        px1=$x1; py1=$y1; pz1=$z1; px2=$x2; py2=$y2; pz2=$z2
+        case "$facing" in
+            south|north) p_min=$z1; p_max=$z2 ;;
+            *) p_min=$x1; p_max=$x2 ;;
+        esac
+    done < <(printf '%s\n' "$text" | grep -E ': (branch|stair|turn) [0-9]+ box ' || true)
+}
+turn_sweep() { # cx1 cx2 cz1 cz2 skip_inner(0|1)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_turn_last "$cx,$cz" "$last"
+            if [ "$TURN_FOUND_N" -ge "$TURN_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  turn junction $TURN_FOUND_N at chunk $TURN_CHUNK: facing $TURN_IN exits $TURN_EXIT"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! turn_sweep 61 67 61 67 0; then
+    echo "  turn junctions seen=$TURN_FOUND_N (need >= $TURN_MIN); widening the sweep"
+    turn_sweep 57 71 57 71 1 || true
+fi
+echo "  turn junctions: found=$TURN_FOUND_N (need >= $TURN_MIN), chunk $TURN_CHUNK facing $TURN_IN exits $TURN_EXIT, SELFTEST=$SELFTEST"
+[ "$TURN_FOUND_N" -ge "$TURN_MIN" ] \
+    || fail "no placed start showed a $TURN_MIN turn junction continuing along its exit facing (found $TURN_FOUND_N)"
+[ -n "$TURN_CHUNK" ] || fail "no turn junction was recorded to scan"
+read -r TCX TCZ <<<"${TURN_CHUNK/,/ }"
+case "$TURN_IN:$TURN_EXIT" in
+    north:west) TURN_SHAPE=south_west ;;
+    north:east) TURN_SHAPE=south_east ;;
+    south:east) TURN_SHAPE=north_east ;;
+    south:west) TURN_SHAPE=north_west ;;
+    east:north) TURN_SHAPE=north_west ;;
+    east:south) TURN_SHAPE=south_west ;;
+    west:south) TURN_SHAPE=south_east ;;
+    west:north) TURN_SHAPE=north_east ;;
+    *) fail "unexpected turn $TURN_IN exits $TURN_EXIT" ;;
+esac
+go_to_site $((TCX * 16)) $((TCZ * 16))
+resync $((TCX * 16)) $((TCZ * 16))
+read -r TX1 TY1 TZ1 TX2 TY2 TZ2 <<<"$TURN_BOX"
+ctl blocks "$TX1" "$TY1" "$TZ1" "$TX2" "$TY2" "$TZ2" > "$SCRATCH/turn.json"
+TURN_CURVED=$(jq -r '[.blocks[] | select(.[3] | contains("north_east") or contains("north_west") or contains("south_east") or contains("south_west"))] | length' "$SCRATCH/turn.json")
+CURVED_POS=$(jq -c '[.blocks[] | select(.[3] | contains("north_east") or contains("north_west") or contains("south_east") or contains("south_west"))][0] | .[0:3]' "$SCRATCH/turn.json")
+echo "  turn box [$TX1,$TY1,$TZ1]..[$TX2,$TY2,$TZ2]: curved rails=$TURN_CURVED (want shape=$TURN_SHAPE)"
+[ "$TURN_CURVED" -ge 1 ] || fail "the turn box holds no curved corner rail"
+[ "$CURVED_POS" != null ] || fail "no curved rail cell in the turn box"
+read -r CURVED_X CURVED_Y CURVED_Z <<<"$(echo "$CURVED_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+CURVED_STATE=$(state_at "$CURVED_X" "$CURVED_Y" "$CURVED_Z")
+echo "ctl blocks $CURVED_X $CURVED_Y $CURVED_Z -> $CURVED_STATE (the turn corner rail)"
+case "$CURVED_STATE" in
+    *"shape=$TURN_SHAPE"*) ;;
+    *) fail "the turn corner at $CURVED_X $CURVED_Y $CURVED_Z reads $CURVED_STATE, want shape=$TURN_SHAPE ($TURN_IN exits $TURN_EXIT)" ;;
+esac
+read -r PX1 PY1 PZ1 PX2 PY2 PZ2 <<<"$POST_BOX"
+ctl blocks "$PX1" "$PY1" "$PZ1" "$PX2" "$PY2" "$PZ2" > "$SCRATCH/post-turn.json"
+POST_PLANKS=$(count_of "$SCRATCH/post-turn.json" minecraft:oak_planks)
+POST_RAILS=$(count_of "$SCRATCH/post-turn.json" minecraft:rail)
+POST_POWERED=$(count_of "$SCRATCH/post-turn.json" minecraft:powered_rail)
+echo "  post-turn box [$PX1,$PY1,$PZ1]..[$PX2,$PY2,$PZ2] facing $POST_FACING: oak_planks=$POST_PLANKS rail=$POST_RAILS powered_rail=$POST_POWERED"
+[ "$POST_PLANKS" -ge 5 ] || fail "the post-turn segment's box holds only $POST_PLANKS oak_planks"
+[ $((POST_RAILS + POST_POWERED)) -ge 1 ] || fail "the post-turn segment's box holds no rail"
+POST_POS=$(pos_in_box "$SCRATCH/post-turn.json" minecraft:rail)
+[ "$POST_POS" != null ] || POST_POS=$(pos_in_box "$SCRATCH/post-turn.json" minecraft:oak_planks)
+read -r POST_X POST_Y POST_Z <<<"$(echo "$POST_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+POST_STATE=$(block_at "$POST_X" "$POST_Y" "$POST_Z")
+echo "ctl block $POST_X $POST_Y $POST_Z -> $POST_STATE (inside the post-turn segment facing $POST_FACING at chunk $TURN_CHUNK)"
+case "$POST_STATE" in
+    minecraft:rail*|minecraft:powered_rail*|minecraft:oak_planks*) ;;
+    *) fail "the post-turn cell at $POST_X $POST_Y $POST_Z reads $POST_STATE" ;;
+esac
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
 echo "      oak_fence beam between legs [$BEAM_LO, $BEAM_HI] at y=$BEAM_Y read back at $BEAM_AT;"
 echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused,"
-echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game"
+echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
+echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
+echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back"

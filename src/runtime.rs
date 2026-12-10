@@ -10,7 +10,7 @@
 //! | upstream `682a598` | `module/ConfigModule.java` | `minY -55`, `maxY 30`, the spawn rates below |
 //! | jar | `data/bettermineshafts/worldgen/structure/mineshaft_oak.json` | the oak palette, `replacementRate 0.6`, `legVariant edge`, `vineChance 0.1`, `gravelPileChance 0.1` |
 //!
-//! The notes record what is *not* here (turns, intersections, ore deposits, zombie-villager rooms,
+//! The notes record what is *not* here (intersections, ore deposits, zombie-villager rooms,
 //! the terrain-driven surface tunnel, minecarts, biome decorations).
 //!
 //! ## Upstream defect fixed here
@@ -46,9 +46,16 @@ pub const CORRIDOR_DIMS: [i32; 3] = [9, 8, 24];
 pub const BRANCH_DIMS: [i32; 3] = [5, 5, 8];
 /// `SmallTunnelStairs`' bounds: 5 wide, 9 high (the passage it descends), 5 long.
 pub const STAIRS_DIMS: [i32; 3] = [5, 9, 5];
+/// `SmallTunnelTurn`'s bounds (`SECONDARY_AXIS_LEN`/`Y_AXIS_LEN`/`MAIN_AXIS_LEN`): a square
+/// 5×5×5 piece that enters along its facing and leaves along the turned direction.
+pub const TURN_DIMS: [i32; 3] = [5, 5, 5];
 /// `BetterMineshaftGenerator.generateAndAddSmallTunnelPiece`: a `nextInt(100)` at or above this
 /// places a stair instead of a straight segment.
 pub const STAIRS_ROLL_MIN: i32 = 80;
+/// The same roll table: at or above this (and below the stair roll) a segment with
+/// `chainLength > 2` places a turn instead of a straight segment
+/// (`BetterMineshaftGenerator.java:79-86`).
+pub const TURN_ROLL_MIN: i32 = 70;
 /// `SmallTunnelStairs.addChildren`: the run after a stair resumes four blocks higher (`minY + 4`).
 pub const STAIRS_RISE: i32 = 4;
 /// `SideRoom`'s bounds: 10 along the corridor, 5 deep, 5 high.
@@ -68,7 +75,7 @@ pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4;
 /// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
 /// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
 /// (`BetterMineshaftGenerator.java:35`). The port has no end-of-chain piece kinds yet, so the
-/// nine segments are branch/stair pieces; the turns and intersections upstream may place in
+/// nine segments are branch/stair/turn pieces; the layered intersections upstream may place in
 /// the middle of the chain are recorded gaps.
 pub const MAX_BRANCH_SEGMENTS: usize = SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize;
 /// The required biome entries of `has_structure/better_mineshaft_oak.json` (the other three are
@@ -95,6 +102,10 @@ pub trait Roll {
     fn next_i32(&mut self, bound: i32) -> i32;
     /// `nextFloat`.
     fn next_f32(&mut self) -> f32;
+    /// `nextBoolean`, as the turn constructor draws it (`SmallTunnelTurn.java:60`).
+    fn next_bool(&mut self) -> bool {
+        self.next_i32(2) == 0
+    }
 }
 
 /// Vanilla's worldgen LCG (`LegacyRandomSource`/`WorldgenRandom`): the same seed and chunk give the
@@ -296,6 +307,8 @@ pub enum PieceKind {
     Branch,
     /// The 5×9×5 stair that takes a branch four blocks lower.
     Stairs,
+    /// The 5×5×5 mid-chain turn (`SmallTunnelTurn`).
+    Turn,
     /// The 10×5×5 workstation room.
     Room,
 }
@@ -307,6 +320,7 @@ impl PieceKind {
             Self::Corridor => "corridor",
             Self::Branch => "branch",
             Self::Stairs => "stairs",
+            Self::Turn => "turn",
             Self::Room => "room",
         }
     }
@@ -317,9 +331,64 @@ impl PieceKind {
             "corridor" => Some(Self::Corridor),
             "branch" => Some(Self::Branch),
             "stairs" => Some(Self::Stairs),
+            "turn" => Some(Self::Turn),
             "room" => Some(Self::Room),
             _ => None,
         }
+    }
+}
+
+/// Which way a [`PieceKind::Turn`] leaves the run: upstream's `TurnDirection`
+/// (`SmallTunnelTurn.java:26-40`, saved as `TurnDirection` 0/1 in the piece tag).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnDirection {
+    /// Counter-clockwise from the incoming facing (`Direction.getCounterClockWise`).
+    Left,
+    /// Clockwise from the incoming facing (`Direction.getClockWise`).
+    Right,
+}
+
+impl TurnDirection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    /// The facing the run continues along after a turn entered along `incoming`.
+    pub fn exit_facing(self, incoming: Facing) -> Facing {
+        match self {
+            Self::Left => left_of(incoming),
+            Self::Right => right_of(incoming),
+        }
+    }
+}
+
+/// The curved rail shape at a turn's corner cell: it joins the arm back toward
+/// where the run entered (the opposite of the incoming facing) to the arm out
+/// along the exit facing. Upstream hard-codes `SOUTH_WEST`/`SOUTH_EAST`
+/// (`SmallTunnelTurn.java:142-154`), the right slope for only some facings; the
+/// port derives the shape from the piece's own facings, as it does for stairs.
+pub fn turn_corner_shape(incoming: Facing, exit: Facing) -> &'static str {
+    let entry = incoming.opposite();
+    match (entry, exit) {
+        (Facing::North, Facing::East) | (Facing::East, Facing::North) => "north_east",
+        (Facing::North, Facing::West) | (Facing::West, Facing::North) => "north_west",
+        (Facing::South, Facing::East) | (Facing::East, Facing::South) => "south_east",
+        (Facing::South, Facing::West) | (Facing::West, Facing::South) => "south_west",
+        // Perpendicular arms are the only case a turn produces; anything else
+        // keeps the flat rail along the incoming axis.
+        _ if incoming.axis() == 2 => "north_south",
+        _ => "east_west",
     }
 }
 
@@ -344,6 +413,9 @@ pub struct PieceSpec {
     pub openings: Vec<Opening>,
     /// Corridors only: which line the piece's legs stand on, from the config's `legVariant`.
     pub leg_variant: LegVariant,
+    /// Turns only: which way the run leaves the piece. `None` on every other kind,
+    /// and on a saved piece from before the turn kind existed (no `turn` field).
+    pub turn: Option<TurnDirection>,
 }
 
 impl PieceSpec {
@@ -379,6 +451,7 @@ impl PieceSpec {
             PieceKind::Corridor => CORRIDOR_DIMS,
             PieceKind::Branch => BRANCH_DIMS,
             PieceKind::Stairs => STAIRS_DIMS,
+            PieceKind::Turn => TURN_DIMS,
             PieceKind::Room => ROOM_DIMS,
         };
         let height = if self.kind == PieceKind::Entrance {
@@ -439,15 +512,16 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, room 2)`.
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, room 2)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, room {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, room {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
             self.count(PieceKind::Branch),
             self.count(PieceKind::Stairs),
+            self.count(PieceKind::Turn),
             self.count(PieceKind::Room),
         );
         if self.truncated {
@@ -598,6 +672,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         depth: -1,
         openings: Vec::new(),
         leg_variant: request.leg_variant,
+        turn: None,
     };
     push(&mut assembly, entrance, request.budget);
 
@@ -622,6 +697,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             depth,
             openings: Vec::new(),
             leg_variant: request.leg_variant,
+            turn: None,
         };
         let Some(corridor_index) = push(&mut assembly, corridor, request.budget) else {
             break;
@@ -640,13 +716,45 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             };
             let mut branch_floor = floor_y;
             let mut branch_near = offset_off_wall(&bounds, request.facing, side);
-            let side_step = side.step();
+            // The run's current heading: a turn segment replaces it below, and the
+            // segment after the turn continues along the new facing
+            // (`SmallTunnelTurn.addChildren:87-101`).
+            let mut run_facing = side;
             for chain in 0..MAX_BRANCH_SEGMENTS {
-                let stairs = random.next_i32(100) >= STAIRS_ROLL_MIN;
-                let dims = if stairs { STAIRS_DIMS } else { BRANCH_DIMS };
+                // `generateAndAddSmallTunnelPiece`'s roll order for the kinds the port
+                // has: stairs at `>= 80`, then a turn at `>= 70` once the chain is
+                // past its third segment (`chainLength > 2` upstream, the segment
+                // index here), else a straight branch segment.
+                let roll = random.next_i32(100);
+                let stairs = roll >= STAIRS_ROLL_MIN;
+                // Upstream's turn has no last-segment guard of its own, but the
+                // segment at `chainLength > 9 - 2` is the end-of-chain piece, so a
+                // turn is always followed by at least that piece; the port's nine
+                // segments are all tunnel pieces, so a turn here also needs a
+                // successor segment inside the bound.
+                let turn = !stairs
+                    && roll >= TURN_ROLL_MIN
+                    && chain > 2
+                    && chain + 1 < MAX_BRANCH_SEGMENTS;
+                let turn_direction = if turn {
+                    Some(if random.next_bool() {
+                        TurnDirection::Left
+                    } else {
+                        TurnDirection::Right
+                    })
+                } else {
+                    None
+                };
+                let dims = if stairs {
+                    STAIRS_DIMS
+                } else if turn {
+                    TURN_DIMS
+                } else {
+                    BRANCH_DIMS
+                };
                 let mut near = branch_near;
                 near[1] = branch_floor;
-                let branch_box = piece_box(near, side, dims);
+                let branch_box = piece_box(near, run_facing, dims);
                 if chain == 0 {
                     let door = attached_opening(&bounds, request.facing, &branch_box, side, 1, 3);
                     if let Some(corridor) = assembly.pieces.get_mut(corridor_index) {
@@ -656,24 +764,34 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 let branch = PieceSpec {
                     kind: if stairs {
                         PieceKind::Stairs
+                    } else if turn {
+                        PieceKind::Turn
                     } else {
                         PieceKind::Branch
                     },
                     bounds: branch_box,
-                    facing: side,
+                    facing: run_facing,
                     depth,
                     openings: Vec::new(),
                     leg_variant: request.leg_variant,
+                    turn: turn_direction,
                 };
                 if push(&mut assembly, branch, request.budget).is_none() {
                     break;
                 }
                 branch_floor += if stairs { STAIRS_RISE } else { 0 };
-                branch_near = [
-                    near[0] + side_step[0] * dims[2],
-                    branch_floor,
-                    near[2] + side_step[2] * dims[2],
-                ];
+                if let Some(direction) = turn_direction {
+                    let exit = direction.exit_facing(run_facing);
+                    branch_near = post_turn_near(&branch_box, exit, branch_floor);
+                    run_facing = exit;
+                } else {
+                    let run_step = run_facing.step();
+                    branch_near = [
+                        near[0] + run_step[0] * dims[2],
+                        branch_floor,
+                        near[2] + run_step[2] * dims[2],
+                    ];
+                }
             }
         }
 
@@ -698,6 +816,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 depth,
                 openings: Vec::new(),
                 leg_variant: request.leg_variant,
+                turn: None,
             };
             push(&mut assembly, room, request.budget);
         }
@@ -720,6 +839,23 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         depth += 1;
     }
     assembly
+}
+
+/// The near point of the segment after a turn: one block past the turn box's exit
+/// face on the exit axis, centred on the turn box along the other horizontal axis
+/// (the incoming axis), so a 5-wide successor aligns with the 5×5 turn box it
+/// leaves. `SmallTunnelTurn.addChildren:88-101` places the next piece the same way.
+fn post_turn_near(turn_box: &Box3, exit: Facing, floor_y: i32) -> [i32; 3] {
+    let axis = exit.axis();
+    let secondary = if axis == 0 { 2 } else { 0 };
+    let mut near = [0, floor_y, 0];
+    near[axis] = if exit.step()[axis] > 0 {
+        turn_box.max[axis] + 1
+    } else {
+        turn_box.min[axis] - 1
+    };
+    near[secondary] = (turn_box.min[secondary] + turn_box.max[secondary]) / 2;
+    near
 }
 
 /// Add a piece if the budget allows and it overlaps nothing; answer its index.
@@ -1270,7 +1406,7 @@ mod tests {
         assert_eq!(assembly.count(PieceKind::Room), 1);
         assert_eq!(
             assembly.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 8, stairs 1, room 1)"
+            "15 pieces (entrance 1, corridor 4, branch 8, stairs 1, turns 0, room 1)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -1505,7 +1641,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 3, branch 5, stairs 4, room 2)"
+            "24 pieces (entrance 1, corridor 4, branch 11, stairs 6, turns 1, room 1)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -1517,8 +1653,12 @@ mod tests {
         }
         assert!(lines[2].contains(&first.summary()));
         assert!(
-            lines[2].contains("stairs 4"),
+            lines[2].contains("stairs 6"),
             "the readout names the stair kind"
+        );
+        assert!(
+            lines[2].contains("turns 1"),
+            "the readout names the turn kind"
         );
     }
 
@@ -1780,7 +1920,10 @@ mod tests {
                 let Some(next) = assembly.pieces.get(index + 1) else {
                     continue;
                 };
-                if next.kind != PieceKind::Branch && next.kind != PieceKind::Stairs {
+                if next.kind != PieceKind::Branch
+                    && next.kind != PieceKind::Stairs
+                    && next.kind != PieceKind::Turn
+                {
                     continue;
                 }
                 assert_eq!(
@@ -1796,13 +1939,18 @@ mod tests {
     #[test]
     fn every_branch_run_is_contiguous_and_its_stairs_step_up_four() {
         // The run's pieces are adjacent (one block past the far face) and only a stair moves it:
-        // a segment after a stair must sit four blocks above the stair's floor.
+        // a segment after a stair must sit four blocks above the stair's floor. A turn stays
+        // in the run: it runs along the incoming facing, and the segment after it continues
+        // along the turned facing, still contiguous and at the same band.
         let mut stairs_seen = 0;
         for seed in 0..120 {
             let assembly = assemble_with(seed);
             let mut previous: Option<&PieceSpec> = None;
             for piece in &assembly.pieces {
-                let in_run = piece.kind == PieceKind::Branch || piece.kind == PieceKind::Stairs;
+                let in_run = matches!(
+                    piece.kind,
+                    PieceKind::Branch | PieceKind::Stairs | PieceKind::Turn
+                );
                 if !in_run {
                     previous = None;
                     continue;
@@ -1811,12 +1959,20 @@ mod tests {
                     stairs_seen += 1;
                 }
                 if let Some(previous) = previous {
-                    let axis = previous.facing.axis();
-                    let expected = match previous.facing {
+                    let heading = match previous.turn {
+                        Some(direction) => direction.exit_facing(previous.facing),
+                        None => previous.facing,
+                    };
+                    assert_eq!(
+                        piece.facing, heading,
+                        "seed {seed}: a segment does not continue along its heading"
+                    );
+                    let axis = heading.axis();
+                    let expected = match heading {
                         Facing::South | Facing::East => previous.bounds.max[axis] + 1,
                         Facing::North | Facing::West => previous.bounds.min[axis] - 1,
                     };
-                    let reached = if matches!(previous.facing, Facing::South | Facing::East) {
+                    let reached = if matches!(heading, Facing::South | Facing::East) {
                         piece.bounds.min[axis]
                     } else {
                         piece.bounds.max[axis]
@@ -1854,7 +2010,10 @@ mod tests {
             let mut run = 0;
             let mut previous: Option<&PieceSpec> = None;
             for piece in &assembly.pieces {
-                let in_run = piece.kind == PieceKind::Branch || piece.kind == PieceKind::Stairs;
+                let in_run = matches!(
+                    piece.kind,
+                    PieceKind::Branch | PieceKind::Stairs | PieceKind::Turn
+                );
                 if !in_run {
                     previous = None;
                     run = 0;
@@ -1862,12 +2021,20 @@ mod tests {
                 }
                 run += 1;
                 if let Some(previous) = previous {
-                    let axis = previous.facing.axis();
-                    let expected = match previous.facing {
+                    let heading = match previous.turn {
+                        Some(direction) => direction.exit_facing(previous.facing),
+                        None => previous.facing,
+                    };
+                    assert_eq!(
+                        piece.facing, heading,
+                        "seed {seed}: a segment does not continue along its heading"
+                    );
+                    let axis = heading.axis();
+                    let expected = match heading {
                         Facing::South | Facing::East => previous.bounds.max[axis] + 1,
                         Facing::North | Facing::West => previous.bounds.min[axis] - 1,
                     };
-                    let reached = if matches!(previous.facing, Facing::South | Facing::East) {
+                    let reached = if matches!(heading, Facing::South | Facing::East) {
                         piece.bounds.min[axis]
                     } else {
                         piece.bounds.max[axis]
@@ -1905,6 +2072,88 @@ mod tests {
             MAX_BRANCH_SEGMENTS, SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize,
             "the branch cap is upstream's smallShaftPieceChainLength"
         );
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_a_post_turn_segment_continuing_along_the_new_facing() {
+        // `SmallTunnelTurn` mid-chain (`BetterMineshaftGenerator.java:79-86`:
+        // `rand >= 70 && chainLength > 2` places a turn; `SmallTunnelTurn.addChildren:87`
+        // continues the run along the turned direction). A turn is one segment of the
+        // run: the segment after it must face the new direction, start one block past
+        // the turn box on that axis, and sit at the same band (only a stair lifts a run).
+        let mut found = 0;
+        for seed in 0..200 {
+            let assembly = assemble_with(seed);
+            for (index, piece) in assembly.pieces.iter().enumerate() {
+                if piece.kind.name() != "turn" {
+                    continue;
+                }
+                // A turn whose successor collides (or the budget ends) ends the run
+                // with no continuing segment, as upstream's null box does; the sweep
+                // only demands that some seed shows a continuing post-turn segment.
+                let Some(next) = assembly.pieces.get(index + 1) else {
+                    continue;
+                };
+                if !matches!(next.kind.name(), "branch" | "stairs" | "turn") {
+                    continue;
+                }
+                assert_ne!(
+                    next.facing, piece.facing,
+                    "seed {seed}: the post-turn segment keeps the incoming facing"
+                );
+                assert_eq!(
+                    next.bounds.min[1], piece.bounds.min[1],
+                    "seed {seed}: the post-turn segment left the turn's height band"
+                );
+                let axis = next.facing.axis();
+                let expected = match next.facing {
+                    Facing::South | Facing::East => piece.bounds.max[axis] + 1,
+                    Facing::North | Facing::West => piece.bounds.min[axis] - 1,
+                };
+                let reached = match next.facing {
+                    Facing::South | Facing::East => next.bounds.min[axis],
+                    Facing::North | Facing::West => next.bounds.max[axis],
+                };
+                assert_eq!(
+                    reached, expected,
+                    "seed {seed}: the post-turn segment is not contiguous with the turn"
+                );
+                found += 1;
+            }
+        }
+        assert!(
+            found > 0,
+            "no seed in 0..200 placed a turn followed by a continuing segment"
+        );
+    }
+
+    #[test]
+    fn the_turn_corner_rail_joins_the_entry_arm_to_the_exit_arm() {
+        // All eight turn combinations: the corner shape names the entry arm (opposite
+        // the incoming facing) and the exit arm. A shape copied from one facing would
+        // fail the other seven.
+        use Facing::{East, North, South, West};
+        for (direction, incoming, exit, shape) in [
+            (TurnDirection::Left, North, West, "south_west"),
+            (TurnDirection::Right, North, East, "south_east"),
+            (TurnDirection::Left, South, East, "north_east"),
+            (TurnDirection::Right, South, West, "north_west"),
+            (TurnDirection::Left, East, North, "north_west"),
+            (TurnDirection::Right, East, South, "south_west"),
+            (TurnDirection::Left, West, South, "south_east"),
+            (TurnDirection::Right, West, North, "north_east"),
+        ] {
+            assert_eq!(direction.exit_facing(incoming), exit, "{direction:?}");
+            assert_eq!(
+                turn_corner_shape(incoming, exit),
+                shape,
+                "{incoming:?} -> {exit:?}"
+            );
+        }
+        for direction in [TurnDirection::Left, TurnDirection::Right] {
+            assert_eq!(TurnDirection::from_name(direction.name()), Some(direction));
+        }
+        assert_eq!(PieceKind::from_name("turn"), Some(PieceKind::Turn));
     }
 
     #[test]

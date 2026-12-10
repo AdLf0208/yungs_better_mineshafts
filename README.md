@@ -38,7 +38,7 @@ The jar's worldgen data **and** the structure type it needs, in one native packa
   builds from its own `packed_ice` palette; the located start's column answers `execute if biome`
   for `minecraft:plains`, an entry of the carried tag. The unmodified Nightly refuses the id and
   writes nothing. The e2e does not yet read a placed workstation room's blocks.
-- **Five of the ten piece kinds are gaps**: turns, layered intersections, ore deposits,
+- **Four of the ten piece kinds are gaps**: layered intersections, ore deposits,
   zombie-villager rooms, side-room dungeons.
 - **The terrain-driven surface tunnel** is not built (the shaft half of the entrance is).
 - **Biome decorations** (snow, lush, dripstone, cactus, dead bush, mushroom) are not placed: the
@@ -54,7 +54,7 @@ horizon-mod.toml    the manifest (id, version 0.2.2, api 0.2, [native] pins)
 Cargo.toml          the crate (depends on the fetched SDK's horizon-mod-api)
 src/lib.rs          the one #[mod_api::horizon_mod] impl Hooks
 src/runtime.rs      the pure layout logic and its tests (no mod_api type)
-src/pieces.rs       the five piece writers, the palette resolver, save/load
+src/pieces.rs       the six piece writers, the palette resolver, save/load
 src/support.rs      the structure type, the config reader, the commands, the last-start record
 assets/, data/      the carried content, at the package root (SDK layout)
 bettermineshafts.hmod   the built package
