@@ -15,6 +15,7 @@
 //! | `Branch` | 5×5×8 | the same at small scale, with a torch-free, support-and-rail run |
 //! | `Stairs` | 5×9×5 | five descending slices, each with its floor and a rail that climbs the passage |
 //! | `Turn` | 5×5×5 | the square mid-chain turn: entry and exit openings, deterministic entry/corner/exit rails |
+//! | `Intersection4` | 7×9×7 | the layered crossing: a carved plus at two levels, walking sides, a dipping bottom rail run and a top side-to-side rail run |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
 //!
 //! What is deliberately absent is in `notes.md`: layered intersections, ore deposits,
@@ -884,6 +885,101 @@ impl Piece {
         self.turn_vines(ctx, w, d);
     }
 
+    /// `LayeredIntersection4.postProcess` (`:115-171`): a 7×9×7 crossing the run
+    /// enters three blocks above its floor. The carve is a plus in plan at two
+    /// levels — a main-axis passage dipping to y=1 in the middle, and a
+    /// side-to-side passage at y=3..6 — so the straight continuation leaves
+    /// along the facing and one continuation leaves down each side, all at
+    /// `minY + 3`. Rail shapes follow the piece's own facings (the stair/turn
+    /// defect fix): upstream hard-codes `ASCENDING_SOUTH`/`EAST_WEST` for the
+    /// bottom and top runs (`:148-166`) whatever the orientation.
+    fn write_intersection4(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::INTERSECTION4_DIMS;
+        let (w, d) = (width - 1, depth - 1);
+        self.patch_shell(ctx, [width, height, depth]);
+        for x in 0..=w {
+            for z in 0..=d {
+                let state = if self.roll(ctx) < self.palette.replacement_rate {
+                    self.pick(ctx, &self.blocks.floor_random)
+                } else {
+                    self.blocks.main
+                };
+                self.set(ctx, [x, 0, z], state);
+            }
+        }
+        // The crossing's carve, upstream's four air fills (`:123-126`).
+        self.carve(ctx, [2, 1, 2], [4, 1, 4]);
+        self.carve(ctx, [2, 2, 1], [4, 2, 5]);
+        self.carve(ctx, [2, 3, 0], [4, height - 3, d]);
+        self.carve(ctx, [0, 3, 2], [w, height - 3, 4]);
+        // The walking sides beside the dipping bottom run (`:129-136`).
+        for (from, to) in [
+            ([2, 2, 0], [2, 3, 1]),
+            ([4, 2, 0], [4, 3, 1]),
+            ([2, 2, 5], [2, 3, 6]),
+            ([4, 2, 5], [4, 3, 6]),
+        ] {
+            self.fill(ctx, from, to, self.blocks.main);
+        }
+        // Solid block below each bottom rail (`:139-145`).
+        for cell in [
+            [3, 2, 0],
+            [3, 1, 1],
+            [3, 0, 2],
+            [3, 0, 3],
+            [3, 0, 4],
+            [3, 1, 5],
+            [3, 2, 6],
+        ] {
+            self.set(ctx, cell, self.blocks.main);
+        }
+        // The bottom rails (`:148-154`): descending toward the middle along the
+        // facing, flat at the dip, then climbing out along it — shapes derived
+        // from the facing, not upstream's fixed south/north.
+        let facing = self.spec.facing;
+        let bottom = [
+            ([3, 3, 0], self.blocks.stair_rail(facing.opposite(), false)),
+            ([3, 2, 1], self.blocks.stair_rail(facing.opposite(), false)),
+            ([3, 1, 2], self.blocks.stair_rail(facing.opposite(), false)),
+            ([3, 1, 3], self.blocks.flat_rail(facing)),
+            ([3, 1, 4], self.blocks.stair_rail(facing, false)),
+            ([3, 2, 5], self.blocks.stair_rail(facing, false)),
+            ([3, 3, 6], self.blocks.stair_rail(facing, false)),
+        ];
+        for (cell, state) in bottom {
+            if self.roll(ctx) < 0.5 {
+                self.set(ctx, cell, state);
+            }
+        }
+        // The top wood (`:157-159`), then the top rails along the secondary
+        // axis (`:162-166`): rising from each side toward the middle on the
+        // side-to-side passage.
+        self.fill(ctx, [0, 3, 2], [1, 3, 4], self.blocks.main);
+        self.fill(ctx, [2, 4, 2], [4, 4, 4], self.blocks.main);
+        self.fill(ctx, [5, 3, 2], [w, 3, 4], self.blocks.main);
+        let side = match facing.right() {
+            [1, 0, 0] => Facing::East,
+            [-1, 0, 0] => Facing::West,
+            [0, 0, 1] => Facing::South,
+            _ => Facing::North,
+        };
+        let top = [
+            ([0, 4, 3], self.blocks.flat_rail(side)),
+            ([1, 4, 3], self.blocks.stair_rail(side, false)),
+            ([2, 5, 3], self.blocks.flat_rail(side)),
+            ([3, 5, 3], self.blocks.flat_rail(side)),
+            ([4, 5, 3], self.blocks.flat_rail(side)),
+            ([5, 4, 3], self.blocks.stair_rail(side.opposite(), false)),
+            ([6, 4, 3], self.blocks.flat_rail(side)),
+        ];
+        for (cell, state) in top {
+            if self.roll(ctx) < 0.5 {
+                self.set(ctx, cell, state);
+            }
+        }
+        self.vines(ctx, w, d);
+    }
+
     /// `addVines` bounded to the turn box's own interior rows and columns.
     fn turn_vines(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
         let chance = self.palette.decorations.vine;
@@ -992,6 +1088,7 @@ impl StructurePiece for Piece {
             PieceKind::Branch => self.write_branch(ctx),
             PieceKind::Stairs => self.write_stairs(ctx),
             PieceKind::Turn => self.write_turn(ctx),
+            PieceKind::Intersection4 => self.write_intersection4(ctx),
             PieceKind::Room => self.write_room(ctx),
         }
         Ok(())
@@ -1503,6 +1600,25 @@ mod tests {
         // A present but unknown direction is a typed error, not a default.
         tag.insert("turn".into(), Tag::String("backwards".into()));
         assert!(piece_from_tag(&tag).is_err(), "an unknown turn must refuse");
+    }
+
+    #[test]
+    fn a_saved_intersection4_loads_from_the_old_tag_shape_with_no_new_fields() {
+        // An intersection needs nothing beyond the fields every piece already
+        // saved (kind/facing/depth/BB/palette): its box and facing determine
+        // the 7x9x7 writer, so no new saved field is introduced and a tag in
+        // the pre-intersection shape loads unchanged.
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("intersection4".into()));
+        tag.insert("facing".into(), Tag::String("east".into()));
+        tag.insert("depth".into(), Tag::Int(1));
+        tag.insert("BB".into(), Tag::IntArray(vec![10, -23, 30, 16, -15, 36]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the intersection piece decodes");
+        assert_eq!(spec.kind, PieceKind::Intersection4);
+        assert_eq!(spec.facing, Facing::East);
+        assert_eq!(spec.bounds.span(), runtime::INTERSECTION4_DIMS);
+        assert_eq!(spec.turn, None);
     }
 
     #[test]

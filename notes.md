@@ -1381,3 +1381,189 @@ impossible intersection count keeps the leg red-capable.
 After that: ore deposits and the zombie-villager room (upstream's end-of-chain pieces
 at `chainLength > 9 - 2`) with their entities; the biome decorations stay
 `blocked(no-biome-or-feature-placement)`.
+
+## Slice 10 — layered intersection 4 and the pending-segment worklist (0.2.7), 2026-12-10
+
+**Taken from slice 9's `## Next slice` above** (quoted there): *"Layered intersections 4/5 …
+replace the linear run loop with a pending-segment worklist in `runtime::assemble`, add
+`PieceKind::Intersection4` (then 5) + writer, unchanged saved tag (no new fields), and a
+readout line per intersection."* One kind this slice (I4 first, per the brief). Version
+**0.2.6 → 0.2.7** at the unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins `e59da909…`), `content`/`deep`, LGPL-3.0-only rank 1.
+
+### Upstream (cited, shallow clone `YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83`, deleted after citing)
+
+- `LayeredIntersection4.java:26-33` — 7×9×7 (`SECONDARY/Y/MAIN_AXIS_LEN`).
+- `:49-81` (`determineBoxPosition`) — the box starts at `y - 3`, so the piece sits
+  three blocks below the floor it is entered at.
+- `:84-112` (`addChildren`) — three continuations per facing (e.g. north at
+  `:93-95`): straight along its facing and one down each side, every one spawned
+  at `minY + 3` with the intersection's own `genDepth`.
+- `:115-171` (`postProcess`) — main-randomized shell, floor randomizer, the
+  crossing carves (`:123-126`), walking sides (`:129-136`), solid-under-rail
+  cells (`:139-145`), a dipping bottom rail run (`:148-154`), top wood
+  (`:157-159`), a side-to-side top rail run (`:162-166`), vines; biome
+  decorations dropped (existing gap).
+- `BetterMineshaftGenerator.java:63-70` — the I4 roll: `rand >= 90 && chainLength > 2 &&
+  chainLength < smallShaftPieceChainLength - 2`, checked **before** stairs
+  (`:71-78`), then turn (`:79-86`).
+
+### Port chain assembly before (cited)
+
+`src/runtime.rs::assemble` ran the branch run as a `for chain in 0..MAX_BRANCH_SEGMENTS`
+linear loop: one roll per segment, stairs `>= 80` (which therefore shadowed `>= 90`),
+turn `>= 70 && chain > 2 && chain + 1 < 9`, successor placed from the segment's own
+near point (a stair's successor four higher via `branch_floor`, a turn's via
+`post_turn_near`).
+
+### The worklist design (minimal, semantics preserved)
+
+- **Pending segments, breadth-first.** `PendingSegment { near, facing, chain, first,
+  reserved }` (memory only; never saved) in a `VecDeque`. A straight/stair/turn
+  segment enqueues its one successor exactly as before (same near-point maths,
+  same turn extra draw, stair `+4`); an intersection enqueues three
+  (`intersection_continuations`: straight and both sides, each one block past
+  the intersection box on its own axis, centred on the box along the other
+  axis, at `box.minY + 3`). With no intersection queued there is one pending
+  segment at a time, so slices 7–9 draw order is unchanged. A segment whose box
+  collides spawns nothing (upstream's null box); queued siblings still place.
+- **The 9 bound counts the run's total.** `run_segments` counts every placed
+  run segment, continuations included, and never exceeds
+  `MAX_BRANCH_SEGMENTS` (= 9). An intersection is only rolled when
+  `run_segments + reserved + 4 <= 9` — itself plus its three continuations —
+  where `reserved` counts queued intersection continuations whose slots are
+  already promised, so breadth-first siblings cannot spend a continuation's
+  slot before it places. This is stricter than upstream's depth-only bound
+  (upstream bounds `genDepth`, and its tree can exceed nine pieces in all);
+  it is the bound slice 8's semantics and the brief's *"total … counting
+  continuations"* already state, and it keeps `MAX_PIECES`' worst case
+  (1 + 4 + 4×9 + 4) exact.
+- **Roll order restored.** Intersection `>= 90` is now checked before stairs,
+  as upstream's `else if` chain (`:63-78`) does; when its guards fail the roll
+  falls through to stairs/turn/branch unchanged. This supersedes slice 9's
+  recorded deviation (stairs keeping precedence over `>= 90` because
+  intersections did not exist yet).
+- **Backward saved-tag compatibility (explicit).** No new saved fields: an
+  intersection piece saves exactly the old keys (`kind=intersection4`,
+  `facing`, `depth`, `openings` when present, `palette`, plus the engine's
+  `BB`); its writer needs only kind/facing/box. `piece_from_tag` reads such a
+  tag with `turn: None`, and every pre-0.2.7 tag (no `intersection4` kind
+  possible, `turn` absent on non-turns) still loads. Test:
+  `a_saved_intersection4_loads_from_the_old_tag_shape_with_no_new_fields`.
+  The converse direction: an old binary meeting an `intersection4` tag refuses
+  it as an unknown kind (typed `StructureError`), never a misload — kind was
+  always a closed string set.
+
+### Upstream defect fixed (adopted)
+
+**Every intersection rail was shaped for one orientation.** The bottom run sets
+`ASCENDING_SOUTH` then `ASCENDING_NORTH` and the top run `EAST_WEST`/
+`ASCENDING_EAST`/`ASCENDING_WEST` (`LayeredIntersection4.java:148-166`) whatever
+the piece's facing — the same defect class as the stair (slice 3) and turn
+(slice 9) rails. The port derives the shapes from the piece's facings: the
+bottom run descends toward the dip and climbs out along the facing, the top run
+rises from each side toward the middle along the secondary axis
+(`pieces::write_intersection4`). Worth an upstream report? Yes, same shape; not
+filed (campaign rule).
+
+### TDD
+
+Red first (`evidence/bettermineshafts/intersection-red.log`, remote runner, exit 101):
+`a_seed_sweep_finds_an_intersection_whose_three_continuations_are_contiguous` —
+seeds 0..1000 demanding an intersection (7×9×7) whose straight and both side
+continuations each start one block past its box at `minY + 3`, with every run's
+total within 9: *"no seed in 0..1000 placed an intersection with three
+contiguous continuations"*. Green after the worklist: **43 passed, 0 failed**
+(three new tests: the sweep, the saved-tag shape, the readout line). The three
+older linear-run tests (stair continuation, every-run contiguity, the ≥7 sweep,
+the post-turn sweep) were generalised from list adjacency to geometric
+successor search (`is_successor_of`), because a run is now a tree — each
+segment must still be some earlier segment's successor at its exit floor.
+
+**Pinned summaries moved** because `>= 90` now places intersections and the
+summary names them: probe seed 1274 is now
+`17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, room 1)`
+(was 24); seed 320 is unchanged apart from the new `intersections 0` field.
+
+### Verification (this job, 2026-12-10; `BUILD_LOCAL` unset, compiles remote-forwarded)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **43 passed, 0 failed** (red in `intersection-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **84,065 B**, SHA-256 `438d752fa36f2b502405cc6dc92c79b00601aea9142d163e4452d3f7aacb2389`, **42 entries**, version **0.2.7** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`; on the remote runner `fits` needs `HORIZON_SDK_BASE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/sdk/11cd443/channel` inside the command — the runner rewrites it) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| ladder log | `evidence/bettermineshafts/intersection-ladder.log` (`CHECK_EXIT:0`) |
+| e2e default (legs A–K) | **PASS + `E2E EXIT:0`** (`e2e-intersection-default.log`): leg K found a complete intersection at chunk 57,59 (`14 pieces … intersections 1`), facing north; box `[975,-2,912]..[981,6,918]` scanned `oak_planks=223 rail=7`, `ctl block 975 -2 912 -> minecraft:oak_planks`; side continuation box `[982,1,913]..[986,9,917]` facing east scanned `oak_planks=51 rail=3`, `ctl block 983 3 915 -> minecraft:rail`. The inner 61..67 sweep found none complete, so the leg widened to 57..71 as designed |
+| e2e `SELFTEST=7` | **FAIL + `E2E EXIT:1`** (`e2e-intersection-selftest7.log`): demanded 100000 complete intersections; both sweeps found **7** — `FAIL: no placed start showed a 100000 complete intersection (found 7)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-intersection-control.log`): id refused, ladder/rail/planks/ice/fence/iron-bars/crafting-table all 0 |
+| prior legs | A–J green in the same default run (probe readout `17 pieces … intersections 1`, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner all re-asserted) |
+
+No screenshot was taken this slice: the claim is about piece boxes and scanned
+counts, and the parsed `ctl blocks` numbers are the evidence (stated per the
+vision ruling — no rendered output is claimed).
+
+**Harness defect fixed while gating:** the first default run's leg K placed at
+bogus coordinates (`chunk 63,1047`). Root cause was in the leg's own parser,
+not the mod: `analyse_intersection_last` assigned `cx1/cz1…` without `local`,
+and bash's dynamic scoping overwrote the sweep caller's chunk bounds. Fixed
+by declaring them local, verified offline against a synthetic readout
+(`FOUND=1`, bounds preserved) before the rerun; the killed first capture was
+overwritten by the successful rerun at the same evidence path.
+
+### Changelog — 0.2.7
+
+- **New:** layered intersection 4 (`LayeredIntersection4`) — a 7×9×7 crossing
+  placed by the branch roll (`>= 90`, past segment 3, before the end-of-chain
+  guard), sitting three below its entry floor and spawning three continuations
+  (straight and both sides at `minY + 3`); carved two-level crossing, walking
+  sides, dipping bottom rails and a side-to-side top rail run whose shapes
+  follow the piece's facings (upstream-defect fix above).
+- **New:** the branch run is a pending-segment worklist (breadth-first,
+  continuations reserve their slots in the 9-segment total); a linear run
+  draws exactly as before. `/bettermineshafts last` prints an
+  `intersection … facing …` line per intersection, and the summary counts
+  `intersections N`. No new saved fields.
+- **Known gaps** unchanged apart from I4: layered intersection 5, ore deposits
+  and zombie-villager rooms (upstream's end-of-chain pieces), surface tunnel,
+  biome decorations; minecarts/chests/furnaces; vanilla mineshafts still generate.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **layered intersection 4 (`LayeredIntersection4`)** | tested — unit seed sweep (three continuations contiguous at `+3`, run total ≤ 9; red before the worklist); leg K: intersection box parsed from `/bettermineshafts last`, scanned with `ctl blocks`, one side continuation scanned, cells read back with `ctl block`; `SELFTEST=7` counterfactual FAIL |
+| layered intersection 5, ore deposits, zombie-villager room | not ported — still the next families |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces, barrels | not ported — needs `block_entity`/`entity` payloads |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+**Layered intersection 5** (`LayeredIntersection5.java` 5×10×5; roll
+`BetterMineshaftGenerator.java:87-94` `rand >= 60 && chainLength > 2 &&
+chainLength < 9 - 2`, after the turn branch) — the last mid-chain kind. The
+worklist already generalises: I5 spawns **four** continuations (both sides at
+`minY` and at `minY + 5`, `:90-93` for north/south), so it needs the same
+reserved-slot accounting with four slots (itself + 4 ≤ run total), a
+`PieceKind::Intersection5` + two-floor writer (ladder between floors,
+`:139-141`), and an `intersection5` readout line. It fits `content`/`deep`,
+no new API, no new saved fields.
+
+The fail-capable assertions: (unit) a seed sweep finds an intersection5 whose
+four continuations are each contiguous with its box — sides at both bands
+(`minY` and `minY + 5`) — within the 9-segment total counting continuations;
+(in game) parse its box from `/bettermineshafts last`, scan it and one upper
+continuation with `ctl blocks`, read one cell back at its own coordinate.
+`SELFTEST=8` demanding an impossible intersection5 count keeps the leg
+red-capable.
+
+After that: ore deposits and the zombie-villager room (upstream's end-of-chain
+pieces at `chainLength > 9 - 2`, `BetterMineshaftGenerator.java:34-60`) with
+their entities; the biome decorations stay
+`blocked(no-biome-or-feature-placement)`.

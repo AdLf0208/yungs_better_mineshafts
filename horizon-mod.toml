@@ -1,6 +1,6 @@
 id = "bettermineshafts"
 name = "YUNG's Better Mineshafts"
-version = "0.2.6"
+version = "0.2.7"
 description = """YUNG's Better Mineshafts 5.1.1 for Horizon: the mod's own mineshaft geometry, generated in
 Rust behind an SDK structure type. The jar has no templates at all (0 .nbt, 0 pools, 0 processor
 lists) — its mineshaft is a Java structure type that builds ten piece classes in code — so this
@@ -8,11 +8,12 @@ port carries the jar's thirteen structure definitions with their per-variant pal
 the geometry itself: a vertical entrance shaft with ladder and doorway, a 9x8x24 main corridor with
 planks, fence supports, rails, lanterns, cobwebs and gravel piles, a 5x5x8 branch corridor, a
 5x9x5 stair that climbs a branch four blocks with ascending rails, a 5x5x5 mid-chain turn that
-leaves the run along a new facing with a curved corner rail, and a 10x5x5 workstation room,
+leaves the run along a new facing with a curved corner rail, a 7x9x7 layered intersection that
+spawns three continuations (straight and both sides at its third level), and a 10x5x5 workstation room,
 from the seed and the structure's own config. /bettermineshafts status reports the structure, its
 biomes and a deterministic probe; /bettermineshafts last reports the start just generated. A saved
 piece box and its opening lengths are validated and clamped before generation. The other pieces
-(layered intersections, ore deposits, zombie-villager rooms, surface tunnels, minecarts and
+(layered intersection 5, ore deposits, zombie-villager rooms, surface tunnels, minecarts and
 biome decorations) are recorded gaps in notes.md."""
 authors = ["YUNGNICKYOUNG", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
