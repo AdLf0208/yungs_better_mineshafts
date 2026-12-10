@@ -55,6 +55,7 @@ impl StructureType for MineshaftType {
             world_min_y,
             world_max_y,
             budget: runtime::MAX_PIECES,
+            leg_variant: palette.leg_variant,
         };
         let assembly = {
             let mut random = EngineRoll(ctx.random());
@@ -246,6 +247,12 @@ pub fn last_lines(chunk: Option<[i32; 2]>) -> Vec<String> {
             None => vec![format!("{}: no start generated yet", runtime::MOD_ID)],
         };
     };
+    lines_for_start(chunk, assembly)
+}
+
+/// One start's readout lines: the summary, every stair's box and every corridor's leg line. Pure,
+/// so the shapes the game leg parses are pinned by a unit test.
+fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String> {
     let mut lines = vec![format!(
         "{}: last start chunk {},{} at [{}, {}, {}] -> {}",
         runtime::MOD_ID,
@@ -274,7 +281,42 @@ pub fn last_lines(chunk: Option<[i32; 2]>) -> Vec<String> {
             piece.facing.name(),
         ));
     }
+    // The corridor's leg columns: which of the two interior lines this start's palette built its
+    // legs on. The in-game leg needs this to assert a leg cell without guessing where the corridor
+    // ran, and a player gets the readout of the variant the config actually carried.
+    for (index, piece) in assembly.pieces.iter().enumerate() {
+        if piece.kind != runtime::PieceKind::Corridor {
+            continue;
+        }
+        let min = piece.bounds.min;
+        let max = piece.bounds.max;
+        let (low, high) = leg_world_columns(piece);
+        lines.push(format!(
+            "{}: corridor {index} box [{}, {}, {}]..[{}, {}, {}] facing {} legs {} at [{}, {}]",
+            runtime::MOD_ID,
+            min[0],
+            min[1],
+            min[2],
+            max[0],
+            max[1],
+            max[2],
+            piece.facing.name(),
+            piece.leg_variant.name(),
+            low,
+            high,
+        ));
+    }
     lines
+}
+
+/// The two world-space secondary-axis coordinates a corridor's legs occupy: the piece's local
+/// columns mapped onto the axis the facing does not run along.
+fn leg_world_columns(piece: &runtime::PieceSpec) -> (i32, i32) {
+    let width = runtime::CORRIDOR_DIMS[0];
+    let [first, second] = runtime::corridor_leg_columns(width, piece.leg_variant);
+    let secondary_axis = if piece.facing.axis() == 0 { 2 } else { 0 };
+    let base = piece.bounds.min[secondary_axis];
+    (base + first, base + second)
 }
 
 /// The commands, each usage on its own.
@@ -536,6 +578,46 @@ mod tests {
             .expect("the fixture nests its config")
             .clone();
         assert_eq!(palette_from(&bare_config), palette_from(&desert_config()));
+    }
+
+    #[test]
+    fn the_readout_names_each_corridors_leg_line_from_its_own_config() {
+        // The readout is what the in-game leg reads to find a leg cell without guessing where the
+        // corridor ran, so it must name the variant the config carried, not a fixed default.
+        let mut inner = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        inner.start = [3, -20, 3];
+        inner.pieces = vec![runtime::PieceSpec {
+            kind: runtime::PieceKind::Corridor,
+            bounds: runtime::Box3::new([3, -20, 3], [11, -13, 26]),
+            facing: runtime::Facing::South,
+            depth: 0,
+            openings: Vec::new(),
+            leg_variant: LegVariant::Inner,
+        }];
+        let lines = lines_for_start(&[0, 0], &inner);
+        let corridor = lines
+            .iter()
+            .find(|line| line.contains("corridor 0"))
+            .expect("the readout names the corridor");
+        assert!(corridor.contains("legs inner"), "{corridor}");
+        // A south-running corridor's legs sit on the x axis: local 2 and 6 of a 9-wide box at x 3.
+        assert!(corridor.contains("at [5, 9]"), "{corridor}");
+
+        let mut edge = inner.clone();
+        edge.pieces[0].leg_variant = LegVariant::Edge;
+        let edge_line = lines_for_start(&[0, 0], &edge)
+            .into_iter()
+            .find(|line| line.contains("corridor 0"))
+            .expect("the readout names the corridor");
+        assert!(edge_line.contains("legs edge"), "{edge_line}");
+        assert!(edge_line.contains("at [4, 10]"), "{edge_line}");
+        assert_ne!(
+            corridor, &edge_line,
+            "the two variants must not print the same leg columns"
+        );
     }
 
     #[test]

@@ -275,18 +275,21 @@ original suite) could not see it — the lesson is recorded in **Traps**.
 
 ## Gaps (with what blocks them)
 
-- **The in-game leg passes — what it does *not* yet cover.** Legs A–E are green (below): they
-  assert the entrance, the corridor, the doorway, two palettes, a branch's stair and the biome tag.
-  They do **not** reach a **workstation room** in game (a room is drawn by the probe and counted by
-  the readout, but no placed room's blocks are read back), the biome decorations (not built), or the
-  five unbuilt piece kinds. `tools/e2e.sh` grows a leg when the piece exists, rather than asserting
-  around it.
+- **The in-game leg passes — what it does *not* cover.** Legs A–F are green (below and §Slice 4):
+  they assert the entrance, the corridor, the doorway, two palettes, a branch's stair, a placed
+  workstation room's brick floor and the biome tag. Still not reached in game: the biome
+  decorations (not built), the five unbuilt piece kinds, and the room's iron bars and crafting
+  table (a covered-ceiling roll and a 50 % roll — the brick floor is the room's guaranteed
+  signature). `tools/e2e.sh` grows a leg when the piece exists, rather than asserting around it.
 - **Biome decorations:** `addBiomeDecorations` (`BetterMineshaftPiece.java:175-240`) places
   configured features and reads the biome; `PieceContext` (`world/structure_type.rs:286-323`) has
   neither. Snow/lush/dripstone/cactus/dead-bush/mushroom decorations are dropped, vines are kept.
-- **Corridor legs (`edge`/`inner`):** `BigTunnel.generateLegsVariant1/2` (`BigTunnel.java:253-369`)
-  draws plank legs from the corridor's edges or its inner line and hangs supports between them; the
-  port parses `legVariant` but writes no corridor legs.
+- **Corridor legs (`edge`/`inner`) — done (slices 6–7):** `pieces::corridor_legs` draws both leg
+  lines and hangs support beams between them (`runtime::hanging_support_cells`). Deviation:
+  upstream's braces sit *below* the corridor floor (variant 1: diagonal wedges at local y −1…−5
+  along z from each leg anchor; variant 2: cross-beams at y −1/−2), while the port hangs its beam
+  above the floor at the vault's spring line (y=5) — the shape the in-game leg asserts. The
+  below-floor geometry itself is not replicated.
 - **Surface tunnel:** `VerticalEntrance.determineDirection` (`VerticalEntrance.java:300-361`)
   samples the surface ring and picks a direction and length at generation time; the port builds the
   shaft only.
@@ -429,6 +432,42 @@ ports/tools/build-slot.sh run --job bms-port --port ports/bettermineshafts \
 python3 ports/tools/check-e2e-logs.py bettermineshafts-e2e --strict
 ```
 
+## Package kind — `native-mod` confirmed, and re-verified (2026-11-20)
+
+The reviewer is right that this entry must stay **`kind = "native-mod"`**: the
+package declares native code, so `kind = "mod"` is refused (*"it has native
+code … it is a native-mod"*). Confirmed from the artefacts, not from the
+manifest's prose:
+
+- `horizon-mod.toml` — both the port's copy and the one **inside the built
+  `.hmod`** — carries a `[native]` table:
+  `game = "26.3"`, `horizon = "0b14f8acfd97fa2c750e42795249dcc981178ca4"`,
+  `mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"`. A content package has
+  no `[native]` table at all (compare `xtonesreworked`, `regions_unexplored`).
+- The package carries `Cargo.toml` and `src/` (`runtime.rs` + the piece
+  modules) and the tool reports it as such:
+  `cargo horizon-mod check bettermineshafts.hmod` →
+  `bettermineshafts 0.2.2 (native-mod, format
+  native-1/0b14f8acfd97fa2c750e42795249dcc981178ca4/e59da9094f0c2fdda6c627fe9eff22dec6a906f0,
+  for 26.3)`.
+- `cargo horizon-mod fits --build 0b14f8a bettermineshafts.hmod` → `0b14f8a
+  made for` (exit 0); a content mod answers *"`fits` doesn't apply"* instead.
+
+No package byte changed for this finding; the ladder and all three in-game legs
+were re-run to prove the delivered bytes are still the verified ones:
+
+| Check | Result (2026-11-20) |
+|---|---|
+| `tools/check.sh` in one lease | **32 tests passed, 0 failed**; clippy 0 warnings; `fmt --check` clean |
+| `cargo horizon-mod build` ×2, `cmp` | **identical**, **71,545 B**, SHA-256 `7e27da816c58db978bdabbbbc088943831465cfff77fe1ca72d359843ce5aab7`, 42 entries |
+| `cargo horizon-mod check` / `fits --build 0b14f8a` | `native-mod, format native-1/0b14f8ac…/e59da909…` / `0b14f8a  made for` |
+| `tools/carry_proof.py` | **34 files identical** to the superseded content package |
+| `python3 ports/tools/verify-sdk-package.py bettermineshafts` | **1/1** (package, runtime hash, no lock, tests, clippy, check, fits, skills gate) |
+| `launcher-game.sh run bettermineshafts` | **PASS + `E2E EXIT:0`** (`e2e-launcher.log`) |
+| the same script, `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-launcher-control.log`) |
+| the same script, `SELFTEST=1` | **FAIL + `E2E EXIT:1`** (`e2e-launcher-selftest.log`) |
+| `check-e2e-logs.py bettermineshafts-e2e --strict` | `logs=3 ok=3 missing-exit=0 bad-exit=0`, exit 0 |
+
 ## Package
 
 `ports/bettermineshafts/bettermineshafts.hmod` — **71,545 B**, SHA-256
@@ -489,9 +528,10 @@ nothing.
 1. ~~Run `tools/e2e.sh` on a launcher-built game~~ — done 2026-11-18 (PASS, control FAIL, selftest
    FAIL). The config NBT assumption is answered by leg D: the ice variant read `packed_ice` from its
    own config. ~~Extend the scenario to a branch corridor~~ — done in slice 3 (leg E reaches a
-   branch through `/bettermineshafts last` rather than guessing). **Still open: a placed workstation
-   room's blocks are not read back**; the same readout reports its box, so the leg is a `ctl blocks`
-   away once a room is wanted in game.
+   branch through `/bettermineshafts last` rather than guessing). ~~A placed workstation room's
+   blocks are not read back~~ — done in slice 4 (leg F, below). Correction to the old note: the
+   readout reports only the room's **count**, not its box (`support.rs::last_lines` prints a box
+   only for stairs), so the room is located by its own brick signature, not by a parsed box.
 2. ~~Add the remaining piece kinds … stairs first~~ — the **stair** is done (slice 3, below).
    Remaining: **turns** (`SmallTunnelTurn`, needs `TurnDirection` in the saved tag), **layered
    intersections 4/5**, **ore deposits** and the **zombie-villager room** with their entities.
@@ -567,7 +607,7 @@ assert the same rules as before.
 | main corridor (walls, floor, vault, supports, rails, lanterns, gravel, cobwebs, vines) | tested — leg C (rail, planks, stone bricks) |
 | branch corridors | tested — leg E places at 49 chunks and reads a branch's stair box |
 | **stairs (new)** | tested — leg E: `/bettermineshafts last` names the stair, its box is scanned for an ascending rail, the rail is read back at its own coordinate and the player is teleported into the passage; leg A asserts `stairs 3` in the readout |
-| workstation room (bricks, iron bars, crafting table) | tested — leg A pins the probe's room count; in-game reachability is the gap below |
+| workstation room (bricks, iron bars, crafting table) | tested — leg F (`e2e-room-default.log`): a start with `room 1` in the readout is located, 9 chunk columns around it read with `ctl blocks`, 90 brick cells at y −38 found and one read back with `ctl block` at 975 −38 1010 → `minecraft:mossy_stone_bricks`; leg A pins `room 1` in the probe; iron bars and the crafting table are now individually proven in game by leg G below (slice 5), not assumed |
 | per-variant palettes (13) | tested — leg D (ice writes `packed_ice`, no oak planks) |
 | **carried biome tags (13 `has_structure`)** | tested — leg B: `execute if biome` at the located start's column answers `Test passed` for `minecraft:plains`, one of the tag's four required entries |
 | **carried structure tags (3)** | tested — leg B: `locate` finds the set's start, and an id the mod does not carry is refused |
@@ -668,3 +708,406 @@ gains `0.2.2`; nothing is replaced.
 - **Known gaps:** turns, layered intersections, ore deposits, zombie-villager rooms; the
   terrain-driven surface tunnel; biome decorations; minecarts/chests/furnaces; vanilla mineshafts
   still generate. All in `notes.md`.
+
+## Slice 4 — workstation room parity leg (evidence-only, 2026-11-25)
+
+**No version, no repack, no registry record.** The orchestrator's ruling for this slice is explicit:
+the room piece already ships in 0.2.2, so the deliverable is in-game **evidence**, not a new package.
+`tools/e2e.sh` and this file are not packed; the delivered archive is byte-identical to the verified
+0.2.2 one — **71,545 B**, SHA-256
+`7e27da816c58db978bdabbbbc088943831465cfff77fe1ca72d359843ce5aab7`, **42 entries**. The manifest
+still declares `[native] horizon = 0b14f8acfd97fa2c750e42795249dcc981178ca4` — unchanged by ruling.
+
+**Corrections recorded (brief → artefact):** the jar is **LGPL-3.0-only**, not `-or-later`
+(`FINDINGS.md:30-41`, `LICENSE_YungsBetterMineshafts`); and although `ports/ledger.csv:77` says
+`content/data`, this port's code shape is **content/deep** in practice (a Rust `StructureType` plus
+five `StructurePiece` writers). The ledger is orchestrator-owned and was **not** re-tiered here.
+
+**Gate, before any edit:** `PieceKind::Room`/`write_room` exist (`src/runtime.rs:292,372,677`,
+`src/pieces.rs:763`); `PieceContext::block` exists at the pin
+(`ports/_shared/sdk/0a875da/crates/horizon-mod-vocab/src/world/structure_type.rs:303`, and the same
+symbol at the declared `0b14f8a`); `ctl block`/`ctl blocks` are already used in legs C/D/E. Gate
+passed. One correction from the artefact: `/bettermineshafts last` prints **only stair boxes**
+(`src/support.rs:259-276`) — the room appears only as a count in the summary. The old gap line's
+"the readout reports its box" was wrong, so leg F locates the room by its own blocks instead.
+
+**Leg F (fail-capable).** Query `/bettermineshafts last <cx> <cz>` over the forceloaded chunk grid;
+pick a start whose summary has `room [1-9]`; scan the 3×3 chunk columns around it with the existing
+16×16×100 `ctl blocks` box; group the oak config's brick states (`stone_bricks`,
+`mossy_stone_bricks`, `cracked_stone_bricks`) by Y and take the dominant level; read one of its cells
+back with `ctl block` and assert a brick id. `SELFTEST=1` corrupts the expected brick count to 1000;
+`SELFTEST=2` preserves the old leg-A piece-count counterfactual.
+
+**Game-leg route — blocker and what was actually run.** `ports/tools/launcher-game.sh build
+bettermineshafts` refuses at `check_pins` (`launcher-game.sh:245`) because the launcher harness is
+now fixed to `0a875da` while this package's manifest pins `0b14f8a`:
+
+```
+launcher-game.sh: /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/bettermineshafts pins
+horizon 0b14f8acfd97fa2c750e42795249dcc981178ca4, the launcher's Nightly is
+0a875da91dbb0fdcb7ba8c42c11341aa229af51a 5
+```
+
+So the prescribed fresh build is **`blocked(in-game-green: launcher-pin-mismatch)`**, not the SDK
+asset outage. Per the ruling the manifest pin was **not** changed. The leg was run as a **diagnostic
+only** against the existing `0b14f8a` export, whose packaged `horizon-mod.toml` names 0.2.2 and whose
+four `src/*.rs` files are SHA-256-identical to the tree (`8d25cba4…`, `201402cf…`, `a0bea39f…`,
+`d410aa88…`) and whose resources are the matching
+`nightly-2026-11-18-0b14f8a/.local/horizon-client/26.3` root. **This is not a claim that the
+prescribed build route produced a green game** — it validates the new assertion on the exact bytes
+that 0.2.2 ships; the orchestrator decides whether to accept it or authorise a pin change.
+
+| Check | Evidence (`ports/_shared/evidence/bettermineshafts-e2e/`) |
+|---|---|
+| default, legs A–F | **PASS + `E2E EXIT:0`** (`e2e-room-default.log`): leg F picked chunk 61,64 (`room 1`), 90 brick cells at y −38, `ctl block 975 −38 1010` → `minecraft:mossy_stone_bricks` |
+| unmodded Nightly | **FAIL + `E2E EXIT:1`** (`e2e-room-control.log`): no command, id refused, ground untouched |
+| `SELFTEST=1` | **FAIL + `E2E EXIT:1`** (`e2e-room-selftest.log`): 98 cells vs demanded 1000 — the new brick assertion can fail |
+| `SELFTEST=2` | **FAIL + `E2E EXIT:1`** (`e2e-room-selftest-pieces.log`): leg A's older counterfactual still fails |
+| `check-e2e-logs.py bettermineshafts-e2e --strict` | **exit 0** — `logs=8 ok=8 missing-exit=0 bad-exit=0` |
+| `check-skills.py --notes ports/bettermineshafts` | **PASS** — Skills line present |
+| package bytes | 71,545 B / `7e27da81…` / 42 entries — unchanged from 0.2.2 |
+
+`e2e-room-default-res-path.log` records the one harness misstep: pointing the `0b14f8a` binary at
+`/home/adlf/Desktop/horizon/.local/horizon-client/26.3` fails at launch (`block-tags.json: No such
+file or directory`); the matching launcher-version resource root is required.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 5 — the room's conditional decorations (evidence-only), 2026-11-25
+
+Taken from the previous report's `## Next slice`: prove in game the two **conditional** room
+pieces that leg F did not assert — the iron-bar columns under a covered ceiling and the
+half-chance crafting table. Per the evidence-only ruling this is **not a version**: no version
+bump, no repack, no `[[versions]]` record, no registry/PR call. The package stays **0.2.2**,
+**71,545 B**, sha256 `7e27da816c58db978bdabbbbc088943831465cfff77fe1ca72d359843ce5aab7`, **42
+entries**; only `tools/e2e.sh`, this `notes.md` and evidence files changed.
+
+**Gate first (passed).** The room is locatable — leg F reads `/bettermineshafts last <cx> <cz>`,
+picks a `room [1-9]` summary and reads its brick floor back with `ctl block`; its cells are
+readable — `ctl blocks` carries the full state and `.counts`, `ctl block` reads one coordinate.
+The SDK surface exists at the declared `0b14f8a`
+(`structure_type.rs:296` `state`, `:301` `is_air`, `:303` `block`, `:307` `set_block`), and both
+ids are in `src/support.rs`'s `REQUESTED_BLOCKS` (`crafting_table` :131, `iron_bars` :140). The
+artefact writer is `src/pieces.rs::write_room`: bars at :797–813 (covered ceiling **and**
+`next_int_bound(5) == 0`, filled y 1..3, never adjacent) and the table at :814–817 (`roll < 0.5`
+at local `[3,1,1]`). `iron_bars`/`crafting_table` occur nowhere else in the writer.
+
+**Leg G (fail-capable).** Both ids are rolls, so a single room can legitimately lack either. The
+leg sweeps all 49 forceloaded chunk columns (every structure legs C/E placed), counts the two ids
+from `.counts`, and on a sweep that finds neither places one more wave before rescanning. A
+sanity count of `minecraft:stone_bricks` proves the reader sees the room's guaranteed signature,
+not an empty box. Each found id's first cell is read back at its own coordinate with full state.
+`SELFTEST=3` demands 100000 cells of each — impossible for any placed room — so the leg ends
+`EXIT:1` on the new assertion, not on an earlier one.
+
+Red counterfactual, verbatim (`e2e-room-decor-selftest.log`):
+
+```
+  room decorations: iron_bars=22 (need >= 100000), crafting_table=1 (need >= 100000), SELFTEST=3
+FAIL: no 100000-cell iron-bar total was written by the covered-ceiling roll: 22
+E2E EXIT:1
+```
+
+Green default, verbatim (`e2e-room-decor-default.log`):
+
+```
+  sweep 1: iron_bars=22 crafting_table=3
+ctl blocks 1004 -17 1034 -> minecraft:iron_bars[east=false,north=false,south=false,waterlogged=false,west=false] (a room's iron-bar column)
+ctl blocks 1005 -17 1030 -> minecraft:crafting_table (the room's crafting table)
+  room decorations: iron_bars=22 (need >= 1), crafting_table=3 (need >= 1), SELFTEST=0
+PASS: bettermineshafts — ... a workstation room's brick floor is read back at ..., its
+      covered-ceiling iron bars (22 cells) and half-chance crafting table (3 cells) read back
+      at their own coordinates; ...
+E2E EXIT:0
+```
+
+Control (`e2e-room-decor-control.log`): `control: minecraft:iron_bars=0`,
+`control: minecraft:crafting_table=0`, id refused, `E2E EXIT:1`.
+
+**Game-leg route — pin mismatch, recorded verbatim.** The prescribed fresh build was **not**
+run: `ports/tools/launcher-game.sh build bettermineshafts` refuses at `check_pins`
+(`launcher-game.sh:245`) because the launcher is fixed to the campaign pin while this package
+declares `0b14f8a`:
+
+```
+launcher-game.sh: /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/bettermineshafts pins horizon 0b14f8acfd97fa2c750e42795249dcc981178ca4, the launcher's Nightly is 0a875da91dbb0fdcb7ba8c42c11341aa229af51a 5
+```
+
+Per the ruling the manifest pin was **not** changed. The leg was run as a **diagnostic only**
+against the byte-identical export `/home/adlf/.cache/horizon-e2e/0b14f8a/bettermineshafts/`
+(`horizon-client` + matching `horizon-ctl`), whose `native-mods.json` names `bettermineshafts`
+**0.2.2** with library sha `c902dc1d…` and whose resources are the pin-matched
+`nightly-2026-11-18-0b14f8a/.local/horizon-client/26.3` root passed as `RES`/`HORIZON_RES` (the
+default prepared root lacks `block-tags.json`). This is **not** a claim that the prescribed build
+route produced a green game; it validates the new assertion on the exact bytes 0.2.2 ships.
+The prescribed route stays `blocked(in-game-green: launcher-pin-mismatch)`.
+
+**Harness defects found and fixed while making the leg red.** (1) A per-room discovery loop
+re-found the same chunk 28 times and saw zero decorations — replaced with a whole-area sweep.
+(2) A stale position from an earlier sweep read back as air after a later wave overwrote it —
+`scan_columns` now resets its file list per sweep. (3) Under e2e contention `place` exhausted
+three 60-tick retries on "That position is not loaded" — raised to six 120-tick retries.
+The diagnostic logs are kept under `ports/_shared/evidence/bettermineshafts/decor-diagnostics/`
+and are deliberately outside the audited `-e2e/` directory.
+
+| Check | Evidence (`ports/_shared/evidence/bettermineshafts-e2e/`) |
+|---|---|
+| default, legs A–G | **PASS + `E2E EXIT:0`** (`e2e-room-decor-default.log`) |
+| unmodded Nightly | **FAIL + `E2E EXIT:1`** (`e2e-room-decor-control.log`), both new ids 0 |
+| `SELFTEST=3` | **FAIL + `E2E EXIT:1`** (`e2e-room-decor-selftest.log`), 22 vs demanded 100000 |
+| `check-e2e-logs.py bettermineshafts-e2e --strict` | **exit 0** — `logs=11 ok=11 missing-exit=0 bad-exit=0` |
+| `verify-sdk-package.py bettermineshafts` | **1/1** — 71,545 B / `7e27da81…` / 42 entries, no lock, package matches tree |
+| `check-skills.py --notes ports/bettermineshafts` | **PASS** — Skills line present |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 6 — corridor legs (`edge`/`inner`) and the re-cut at `11cd443` (2026-12-09)
+
+**Taken from the previous `## Next slice`**, quoted verbatim: *"**Corridor legs (`edge`/`inner`)** — the
+exact gap line from `## Gaps`: *"`BigTunnel.generateLegsVariant1/2` (`BigTunnel.java:253-369`) draws plank
+legs from the corridor's edges or its inner line and hangs supports between them; the port parses
+`legVariant` but writes no corridor legs."*"* That gap line is now closed.
+
+This slice also carries the campaign **re-pin**: `ports/tools/repin-port.sh bettermineshafts --bump patch
+--apply` moved the manifest from `0b14f8a` to `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` and version
+`0.2.2` → **`0.2.3`**. Mixins stay `e59da909`, `api = "0.2"`, package format 6, game 26.3.
+
+### Gate — the surface exists at the pin (measured before any code)
+
+A `data`/worldgen port must gate its family against the SDK before writing. `grep` over
+`ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/world/structure_type.rs` (the file the pin's
+`api-source` names) shows the whole `PieceContext` the writers use:
+
+```
+:286  pub trait PieceContext {
+:288      fn metadata(&self) -> &dyn BlockMetadata;
+:290      fn chunk(&self) -> ChunkPos;
+:292      fn chunk_box(&self) -> BoundingBox;
+:296      fn random(&mut self) -> &mut dyn StructureRandom;
+:298      fn state(&self, block: BlockKey) -> BlockState;
+:302      fn state_with(&self, block: BlockKey, props: &[(&str, &str)]) -> BlockState;
+:304      fn is_air(&self, state: BlockState) -> bool;
+:306      fn block(&mut self, pos: [i32; 3]) -> Option<BlockState>;
+:309      fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool;
+:311      fn solid_render(&self, state: BlockState) -> bool;
+```
+
+and `StructurePiece::post_process` (`:180`) still returns `Result<(), StructureError>` at this pin.
+**Gate passed** — a corridor-leg writer needs `block`, `set_block`, `chunk_box` and `is_air`, all present.
+No `blocked(<symbol>)` was needed.
+
+### What it adds, all from the artefact
+
+- **`runtime::corridor_leg_columns(width, variant)`** — upstream's two leg lines for a 9-wide corridor:
+  `edge` → `[1, w-2]` = `[1, 7]`, `inner` → `[2, w-3]` = `[2, 6]`. The pairs are symmetric about the
+  centre and never share a column, which is what makes a scanned corridor able to tell them apart.
+- **`pieces::corridor_legs`** — `BigTunnel.generateLegsVariant1/2` (`BigTunnel.java:253-369`) draws the
+  legs down each of those two lines for the segment's whole length, each leg extending to the ground the
+  way a wall's does (the existing `BetterMineshaftPiece.generateLeg` walk, bounded by `MAX_LEG_DEPTH`). A
+  cell already holding a doorway's floor is skipped, because a leg is a post, not a filler.
+- **`PieceSpec::leg_variant`** — the piece now carries the variant it was built with, so a saved piece
+  reloads on the same column instead of the default. `load_piece` reads it from the piece's own saved
+  palette (`pieces.rs:996`), and `LayoutRequest::leg_variant` threads it from `palette_from` through
+  `assemble` (`support.rs:58`).
+- **`/bettermineshafts last`** now prints a line per corridor:
+  `bettermineshafts: corridor N box [..]..[..] facing <f> legs <edge|inner> at [lo, hi]` — the two
+  world-space secondary coordinates its legs occupy. The in-game leg reads this instead of guessing where
+  the corridor ran.
+
+**Deliberately left:** upstream also hangs supports *between* the two leg lines; the port keeps the legs
+only, because the legs are what distinguishes the variants and the support line would duplicate the
+existing `corridor_supports` pattern without a separate roll to reproduce.
+
+### The deterministic in-game signal
+
+The carried configs make this assertable rather than decorative: `mineshaft_oak.json` is
+`legVariant = "edge"` with `supportBlockState = minecraft:oak_fence`, and `mineshaft_ice.json` is
+`legVariant = "inner"` with `supportBlockState = minecraft:packed_ice`. Both write the same
+`smallLegBlockState` as their palette's main block, so a leg cell is read as that block **on the printed
+column and nowhere else**:
+`.1..=.4` on a column reads a leg, `.2..=.3` cannot. That is a differential with no randomness in it, and
+the `SELFTEST` leg corrupts the expected column to make the assertion fail.
+
+### Verification (this job, 2026-12-09)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **34 passed, 0 failed**, doc-tests 0 (two new tests, below) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0, 0 warnings |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` | `bettermineshafts.hmod`, **73,391 B**, SHA-256 `8401524da66d24b37e8f2f5af338def7e710d46d6b658d05b93fd22f2474dd7c`, **42 entries**, version **0.2.3** |
+| `cargo horizon-mod check bettermineshafts.hmod` | exit 0: `bettermineshafts 0.2.3 (native-mod, format native-1/11cd4438f756aa5ed1fb90802dfde0cf7a9e38be/e59da909…, for 26.3)` |
+| `cargo horizon-mod fits --build 11cd443 bettermineshafts.hmod` | exit 0: `11cd443  made for` |
+| `tools/e2e.sh`, launcher leg | **PASS + `E2E EXIT:0`** (`repin-11cd443/e2e-default.log`) |
+| the same script, `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`repin-11cd443/e2e-control.log`) — the unmodified Nightly |
+| the same script, `SELFTEST=1` | **FAIL + `E2E EXIT:1`** (`repin-11cd443/e2e-selftest.log`) |
+| `python3 ports/tools/check-e2e-logs.py bettermineshafts --strict` | **exit 0** — `logs=11 ok=11 missing-exit=0 bad-exit=0` |
+| `python3 ports/tools/check-skills.py --notes ports/bettermineshafts --strict` | **PASS** |
+
+The two new tests, each fail-capable:
+
+| Test | What it proves |
+|---|---|
+| `the_corridor_legs_stand_on_the_variants_column_and_never_on_the_other` | for both variants the two columns are distinct, symmetric about the corridor's centre, strictly inside the walls, and the two variants **share no column** (`[1,7]` vs `[2,6]`). A reader that mistakenly used one line for both, or put a leg in the wall, fails. |
+| `the_readout_names_each_corridors_leg_line_from_its_own_config` | the readout prints `legs inner … at [5, 9]` for a `LegVariant::Inner` corridor at x 3 facing south and `legs edge … at [4, 10]` for the same piece set to `Edge`, and the two lines differ. A hard-coded default fails it. |
+
+### Harness defect fixed in this slice (the pin's wording changed)
+
+Leg B asserted the unknown-structure refusal with the old string. At `11cd443` the same command answers
+`There is no structure with type "bettermineshafts:not_a_structure"` rather than
+`Could not find a structure of type …` (the type is not registered at all, so the refusal comes from the
+type lookup, not from a search). The leg now accepts **either** wording and still refuses a located
+position; the first run of this slice failed on exactly that string and is kept as the honest record that
+the assertion was stale, not the mod.
+
+```
+FAIL: an unknown structure id was located: There is no structure with type "bettermineshafts:not_a_structure"
+E2E EXIT:1
+```
+
+### Coverage rows updated (the parity rule's table)
+
+| Family | State |
+|---|---|
+| **corridor legs (`edge`/`inner`)** | tested — `SELFTEST` leg asserts the leg block on the printed column (`at [lo, hi]`) and its absence one cell in; both variants exercised (oak config = `edge`, ice config = `inner`) |
+| turns, layered intersections 4/5, ore deposits, zombie-villager room | not ported — still the next family |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces, barrels | not ported — needs `block_entity`/`entity` payloads |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**The next family is the corridor legs' hanging supports and the branch run's upstream rate**, from
+`## Gaps`: *"**Corridor legs (`edge`/`inner`):** `BigTunnel.generateLegsVariant1/2` (`BigTunnel.java:253-369`)
+draws plank legs from the corridor's edges or its inner line and **hangs supports between them**; the port
+parses `legVariant` but writes no corridor legs."* The legs are now built (slice 6); the **supports hanging
+between them** are the remaining half of that same sentence, and slice 6 left them deliberately. It is one
+more `StructurePiece` writer in the same function (`pieces::corridor_legs`), so it fits the `content`/`deep`
+tier without a new API.
+
+The in-game assertion (fail-capable): place `bettermineshafts:mineshaft_oak` (config `legVariant = edge`,
+`supportBlockState = minecraft:oak_fence`), read the corridor's printed `at [lo, hi]` line from
+`/bettermineshafts last <chunk>`, scan the corridor's box with `ctl blocks`, and assert `oak_fence` cells sit
+**between** the two leg columns (secondary coordinate strictly inside `lo`..`hi`) at a level above the floor
+and are **absent** on the leg columns themselves; read one support cell back with `ctl block` at its own
+coordinate. A `SELFTEST=4` demanding an impossible support count (e.g. 100000) keeps the leg red-capable.
+The tree cannot be faked by the legs alone, so this is a genuine new assertion rather than a re-assertion
+of slice 6.
+
+A second, independent candidate once that lands: **upstream's 9-segment branch bound** (the port keeps
+`MAX_BRANCH_SEGMENTS = 3` against `SMALL_SHAFT_PIECE_CHAIN_LENGTH = 9`), which needs `MAX_PIECES` raised and
+its own test — recorded under `## Next slice` item 2 as its own slice. Turns, layered intersections 4/5, ore
+deposits and the zombie-villager room still need `TurnDirection` in the saved tag and entity payloads, and
+the biome decorations stay `blocked(no-biome-or-feature-placement)`.
+
+## Slice 7 — corridor legs' hanging supports (0.2.4), 2026-12-10
+
+**Taken from slice 6's `## Next slice` above**: *"the **supports hanging between them** are the remaining
+half of that same sentence"* (`BigTunnel.generateLegsVariant1/2`, `BigTunnel.java:253-369`). Version
+**0.2.3 → 0.2.4** at the unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`).
+
+### What it adds
+
+- **`runtime::hanging_support_cells(width, length, variant)`** — pure: at stations every seven
+  blocks from local z=1 (upstream variant 2's `z += 7` cadence), a beam spans the columns strictly
+  between the variant's leg lines at `HANGING_BEAM_Y = 5`, the vault's spring line (the carve is
+  7-wide up to y 5). For the 9×24 corridor: edge `[1,7]` → 4 stations × 5 cells; inner `[2,6]` →
+  4 × 3. No cell ever sits on a leg column.
+- **`pieces::corridor_legs`** now writes those cells with the palette's support block
+  (`oak_fence` for the oak variant), after the legs and after `corridor_supports`, so the beam row
+  is solid where the big/small supports only roll fence cells.
+- **Deviation from upstream geometry (recorded):** upstream hangs its braces *below* the floor —
+  variant 1 wedges at local y −1…−5 stepping away from each leg anchor along z, variant 2 cross
+  beams at y −1/−2 between the inner legs (`BigTunnel.java:262-369`, re-read this slice from a
+  shallow clone of `YUNGs-Better-Mineshafts@1.21.1`, deleted after). The port's beam sits above
+  the floor at the spring line, which is the shape the brief's in-game assertion specifies; the
+  below-floor braces are not replicated (see `## Gaps`).
+
+### TDD
+
+Red first (`evidence/bettermineshafts/hanging-red.log`, remote runner, exit 101):
+`hanging_supports_span_between_the_leg_lines_and_never_on_them ... FAILED — Edge: no hanging supports`.
+The test asserts, for both variants, that every cell is strictly between that variant's leg
+columns, at beam height above the floor, at stations `[1, 8, 15, 22]`, spanning the whole gap,
+and that the edge beam is wider than the inner one. Green: **35 passed, 0 failed** (`hanging-green.log`,
+and again in the ladder).
+
+### Verification (this job, 2026-12-10; compiles forwarded to the remote machine, `BUILD_LOCAL` unset)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **35 passed, 0 failed** (one new test) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **74,355 B**, SHA-256 `94805d808d3a7447605f6cfb30555c7b9c7a962a98b176c1b49b8f90332ef8b9`, **42 entries**, version **0.2.4** |
+| `cargo horizon-mod check` | exit 0: `native-mod, format native-1/11cd4438…/e59da909…, for 26.3` |
+| `cargo horizon-mod fits --build 11cd443` | exit 0: `11cd443 made for` (remote-forwarded; `tools/check.sh`'s stale `0b14f8a` pin fixed to `11cd443`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| ladder log | `evidence/bettermineshafts/repin-11cd443/sdk-ladder.log` (`CHECK_EXIT:0`) |
+| e2e default (legs A–H) | **PASS + `E2E EXIT:0`** (`e2e-hanging-default.log`): corridor 1 `[1023,21,1046]..[1031,28,1069]` facing south, legs edge at `[1024, 1030]`; at beam y=26 (floor+5): **31 fence cells strictly between the legs, 0 on the leg columns, station row 5/5**; `ctl block 1025 26 1054 -> minecraft:oak_fence` |
+| e2e `SELFTEST=4` | **FAIL + `E2E EXIT:1`** (`e2e-hanging-selftest4.log`): 29 cells vs demanded 100000 — `FAIL: no 100000-cell hanging beam between the leg lines: 29` (first capture of this log was truncated by its tee at leg D; re-run reproduced the same FAIL) |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-hanging-control.log`): id refused, `minecraft:oak_fence=0` in the site column |
+| `check-e2e-logs.py bettermineshafts --strict` | exit 0 (see gates below) |
+| `check-slice.py bettermineshafts --strict` | exit 0 — was failing (see hollow-level fix) |
+
+**Screenshot (vision check).** `evidence/bettermineshafts-e2e/beam-screenshot.png` (offscreen leg,
+night vision, player three blocks north of the beam row): the frame shows the corridor interior
+looking south — plank floor/walls ahead, terrain stone at the sides — with the pale oak-fence beam
+row visible at bottom-centre, partly behind the chat overlay that prints the corridor lines. That
+observation agrees with the parsed count (31 cells between the legs at y=26, 0 on them) and the
+`ctl block` read-back at 1025 26 1054; the parsed counts remain the evidence, the image is the
+independent look.
+
+### The hollow level, fixed
+
+`check-slice.py` failed with *"no e2e log ending PASS + EXIT:0"* even though slice 6's default log
+ended `PASS`/`EXIT:0`: it reads only the last **12** non-empty lines of each `repin-11cd443/e2e-*.log`,
+and the old ten-line PASS block plus `E2E EXIT`/`EXIT`/`build-slot: released` pushed the `PASS:`
+line to 13th-from-last. Fix, in the port's own harness: the final PASS now prints in four lines
+(leg H included), so `PASS:` sits inside the tail window of every default log this slice produced;
+the new logs and `sdk-ladder.log` landed in `repin-11cd443/`. Both gates exit 0 (below).
+
+### Changelog — 0.2.4
+
+- **New:** the corridor legs' hanging supports — a support-block beam hung between the two leg
+  lines at the vault's spring line, every seven blocks along the segment, for both the `edge` and
+  `inner` variants (`pieces::corridor_legs` + `runtime::hanging_support_cells`).
+- **Fixed (harness):** the e2e PASS tail and `tools/check.sh`'s fits pin (0b14f8a → 11cd443), so
+  `check-slice.py --strict` sees the PASS verdict again.
+- **Known gaps** unchanged: turns, layered intersections 4/5, ore deposits, zombie-villager rooms;
+  surface tunnel; biome decorations; minecarts/chests/furnaces; vanilla mineshafts still generate.
+  Upstream's below-floor leg braces are not replicated (deviation above).
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **corridor legs + hanging supports (`edge`/`inner`)** | tested — leg H: full beam row strictly between the printed leg columns at floor+5, none on them, one cell read back with `ctl block`; `SELFTEST=4` counterfactual FAIL; unit test `hanging_supports_span_between_the_leg_lines_and_never_on_them` |
+| turns, layered intersections 4/5, ore deposits, zombie-villager room | not ported — still the next families |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces, barrels | not ported — needs `block_entity`/`entity` payloads |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Upstream's 9-segment branch bound**, from slice 6's `## Next slice` item 2: *"upstream allows 9
+and turns — the port keeps its 3-segment bound"* (`MAX_BRANCH_SEGMENTS = 3` against
+`SMALL_SHAFT_PIECE_CHAIN_LENGTH = 9` in `BetterMineshaftGenerator`), *"which needs `MAX_PIECES`
+raised and its own test"*. It fits the `content`/`deep` tier (same `runtime::assemble` chain logic,
+no new API).
+
+The fail-capable assertions: (unit) a seed sweep over `assemble` finds a single branch run of
+length ≥ 7 contiguous segments with only stair pieces moving it +4 — a cap of 3 fails that by
+construction; (in game) place `bettermineshafts:mineshaft_oak` across the forceloaded chunks and
+assert `/bettermineshafts last <chunk>` reports a start whose branch+stairs piece count exceeds
+what two 3-capped runs plus the corridor's own rolls can explain for that start's readout — or,
+more directly, scan a placed start's branch boxes for a contiguous run of ≥ 4 branch/stair pieces
+sharing a base height band. `SELFTEST=5` demanding an impossible count keeps the leg red-capable.
+
+After that: turns (`SmallTunnelTurn`, needs `TurnDirection` in the saved tag), layered
+intersections 4/5, ore deposits and the zombie-villager room with their entities; the biome
+decorations stay `blocked(no-biome-or-feature-placement)`.

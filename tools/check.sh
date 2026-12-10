@@ -34,7 +34,7 @@ step cp target/horizon-mod/bettermineshafts.hmod ./bettermineshafts.hmod
 # The deliverable is the port root's copy: `check` and `fits` must see the bytes this run built.
 # Always name the file: `check` with no argument compiles wasm instead of checking the package.
 step cargo horizon-mod check bettermineshafts.hmod
-step cargo horizon-mod fits --build 0b14f8a bettermineshafts.hmod
+step cargo horizon-mod fits --build 11cd443 bettermineshafts.hmod
 
 # A second build in the same lease, compared byte-for-byte with the delivered copy.
 rm -f Cargo.lock

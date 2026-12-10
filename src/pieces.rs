@@ -11,7 +11,7 @@
 //! | Kind | Box | Writes |
 //! |---|---|---|
 //! | `Entrance` | 5×(surface−floor−1)×5 | patched+randomized shaft walls, plank floor, carved 3×3 shaft, ladder, stone-brick doorway, four legs |
-//! | `Corridor` | 9×8×24 | randomized walls, plank/randomized floor, vaulted carve, fence supports on the covered cells, rails, hanging lanterns, gravel piles, vines |
+//! | `Corridor` | 9×8×24 | randomized walls, plank/randomized floor, vaulted carve, fence supports on the covered cells, corridor legs (`edge`/`inner`) with hanging support beams between them, rails, hanging lanterns, gravel piles, vines |
 //! | `Branch` | 5×5×8 | the same at small scale, with a torch-free, support-and-rail run |
 //! | `Stairs` | 5×9×5 | five descending slices, each with its floor and a rail that climbs the passage |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
@@ -409,6 +409,26 @@ impl Piece {
         }
     }
 
+    /// `BigTunnel.generateLegsVariant1/2`: the corridor's two leg lines run the length of the
+    /// segment on the columns the palette's `legVariant` names, each leg reaching down to the
+    /// ground the way a wall's does, and a support beam hangs between the lines at the vault's
+    /// spring line (`runtime::hanging_support_cells`) — the palette's support block, on the
+    /// columns strictly between the legs and never on a leg column.
+    fn corridor_legs(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
+        for x in runtime::corridor_leg_columns(w + 1, self.palette.leg_variant) {
+            for z in 0..=d {
+                // A leg under a wall face or a doorway is not part of the leg line.
+                if !self.is_air_mut(ctx, [x, 1, z]) {
+                    continue;
+                }
+                self.leg(ctx, x, z);
+            }
+        }
+        for [x, y, z] in runtime::hanging_support_cells(w + 1, d + 1, self.palette.leg_variant) {
+            self.set_if_air(ctx, [x, y, z], self.blocks.support);
+        }
+    }
+
     fn write_entrance(&self, ctx: &mut dyn PieceContext) {
         let [width, height, depth] = self.spec.dims();
         let (w, d) = (width - 1, depth - 1);
@@ -458,6 +478,7 @@ impl Piece {
         }
         self.open_walls(ctx, w, d);
         self.corridor_supports(ctx, w, d);
+        self.corridor_legs(ctx, w, d);
         self.rails(ctx, w / 2, d);
         self.lanterns(ctx, w, d);
         self.gravel(ctx, w, d);
@@ -974,6 +995,9 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             facing,
             depth,
             openings,
+            // A loaded piece takes its leg line from its own saved palette, so a save/load keeps
+            // the column the config chose.
+            leg_variant: palette.leg_variant,
         },
         palette,
     ))

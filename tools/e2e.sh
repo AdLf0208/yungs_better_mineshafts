@@ -15,7 +15,7 @@
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
-#      carry answers "Could not find".
+#      carry is refused ("There is no structure with type …" at this pin).
 #   C. the structure GENERATES AND WRITES BLOCKS: at a forceloaded site that holds
 #      no ladder/plank/rail before, `/place structure` puts the entrance's ladder,
 #      the corridor's rail, the doorway's stone bricks and the walls' oak planks
@@ -33,16 +33,37 @@
 #      just generated, so the leg places at the chunks a forceloaded area covers and
 #      asks the mod where its stair is, instead of scanning a whole structure for a
 #      piece a branch draws 20 % of the time off a 7 % branch.
+#   F. the workstation room (evidence-only parity leg, no package change): a start
+#      whose readout counts a room is located, the chunks around it are read with
+#      `ctl blocks`, and the room's brick floor is found at one Y level and read back
+#      with `ctl block`. `/bettermineshafts last` prints every stair's box but ONLY the
+#      room's COUNT (`support.rs::last_lines`), so the room cannot be found by parsing
+#      a box out of the readout — its own blocks are the locator.
+#   G. the room's CONDITIONAL decorations (evidence-only parity leg, no package change):
+#      the same room-bearing start's column boxes are scanned for `minecraft:iron_bars`
+#      (written only under a covered ceiling on a 1-in-5 roll) and `minecraft:crafting_table`
+#      (a 50% roll), and each cell is read back at its own coordinate with full state.
+#      Both are rolls, so more room-bearing starts are placed and scanned until each id
+#      is seen (bounded); the absent case is a fail, not an assumption.
 #
 # Modes (the wrapper runs the default one):
-#   default        legs A-D on the launcher-built game; must print PASS + EXIT:0.
+#   default        legs A-G on the launcher-built game; must print PASS + EXIT:0.
 #   CONTROL=1      the same script against the unmodified Nightly
 #                  (`GAME=$CONTROL_GAME`): the command and the structure id are
 #                  unknown and the ground is untouched. It then prints FAIL and
 #                  exits non-zero **deliberately** — that is the differential
 #                  which proves leg C's blocks came from this package.
-#   SELFTEST=1     leg A with a corrupted expectation (18 pieces instead of 17),
-#                  which the readout cannot satisfy: must print FAIL + EXIT:1.
+#   SELFTEST=1     leg F with a corrupted brick-floor expectation (1000 cells
+#                  instead of 30), which a placed room cannot satisfy: FAIL + EXIT:1.
+#   SELFTEST=2     leg A with a corrupted expectation (16 pieces instead of 15) —
+#                  the earlier counterfactual, kept so the readout stays fail-capable.
+#   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
+#                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
+#   H. the corridor legs' hanging supports (0.2.4): `/bettermineshafts last` prints each
+#      corridor's leg columns (`at [lo, hi]`); the scan asserts a complete oak_fence beam row
+#      strictly between those columns at the vault spring line (floor+5), no fence on the leg
+#      columns at that level, and reads one beam cell back with `ctl block`.
+#   SELFTEST=4    leg H with an impossible beam-cell expectation (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -118,6 +139,31 @@ ladder_floor() { # box-file
 ASCENDING='[.blocks[] | select((.[3] | startswith("minecraft:rail[")) or (.[3] | startswith("minecraft:powered_rail["))) | select(.[3] | contains("ascending"))]'
 ascending_rails() { # box-file
     jq -r "$ASCENDING | length" "$1"
+}
+# A room's brick floor: oak's `brickRandomizer` is stone_bricks/mossy/cracked, so a
+# dense level of those at one Y is the room's signature — the corridor's randomizers
+# only scatter singles. Several chunk-column boxes are passed at once; the dominant
+# brick level is the floor, and one of its cells is the read-back target.
+brick_floor() { # box-files...
+    jq -s -c '
+        [ .[] | .blocks[] | select(
+            (.[3] == "minecraft:stone_bricks") or (.[3] == "minecraft:mossy_stone_bricks")
+            or (.[3] == "minecraft:cracked_stone_bricks")) ] as $all
+        | ( $all | group_by(.[1])
+            | map({y: .[0][1], n: length, cell: [.[0][0], .[0][1], .[0][2]]})
+            | sort_by(-.n) | .[0] ) as $best
+        | { y: ($best.y // -999), n: ($best.n // 0), cell: ($best.cell // [0,0,0]) }
+    ' "$@"
+}
+# Totals and first position across already-scanned room column boxes. `.counts` is keyed by
+# bare id; `.blocks[]` keeps the full state, so a prefix match reads the exact cell back.
+sum_count() { # block files...
+    local block=$1; shift
+    jq -s -r --arg b "$block" '[.[] | (.counts // {})[$b] // 0] | add // 0' "$@"
+}
+pos_in_boxes() { # block files...
+    local block=$1; shift
+    jq -s -c --arg b "$block" '[.[] | (.blocks // [])[] | select(.[3] | startswith($b))][0] | .[0:3]' "$@"
 }
 # Four 64x64 slabs at the stair's first step, so a branch off the first two corridor segments is
 # covered whichever way the shaft faces. Each reply is kept so a rail can be read back.
@@ -220,8 +266,9 @@ place() { # structure x z
         case "$reply" in
             *"not loaded"*)
                 attempt=$((attempt + 1))
-                [ "$attempt" -lt 3 ] || fail "the start's chunks never loaded: $reply"
-                ctl wait 60 >/dev/null
+                echo "  place attempt $attempt: $reply" >&2
+                [ "$attempt" -lt 6 ] || fail "the start's chunks never loaded: $reply"
+                ctl wait 120 >/dev/null
                 ;;
             *) break ;;
         esac
@@ -262,13 +309,14 @@ if [ "$CONTROL" = 1 ]; then
     echo "$REFUSED" | grep -qi 'no structure with type' \
         || fail "the control build accepted $OAK: $REFUSED"
     box "$SITE_X" "$SITE_Z" "$SCRATCH/box-control.json"
-    for block in minecraft:ladder minecraft:rail minecraft:oak_planks minecraft:packed_ice; do
+    for block in minecraft:ladder minecraft:rail minecraft:oak_planks minecraft:packed_ice \
+                 minecraft:iron_bars minecraft:crafting_table minecraft:oak_fence; do
         got=$(count_of "$SCRATCH/box-control.json" "$block")
         echo "control: $block=$got"
         [ "$got" = 0 ] || fail "the unmodified game holds $got $block, so the modded leg proves nothing"
     done
     echo "CONTROL OK: the same Nightly without the package knows no bettermineshafts: no command,"
-    echo "  the structure id refused, and no ladder/rail/planks/packed_ice in the site's column."
+    echo "  the id refused, and no ladder/rail/planks/ice/iron-bars/crafting-table in the column."
     echo "FAIL: CONTROL — this leg is the differential and must end non-zero (the modded run is the PASS)"
     exit 1
 fi
@@ -280,7 +328,17 @@ say "A: /bettermineshafts status"
 STATUS=$(ctl command "/bettermineshafts status" | chat_all)
 echo "$STATUS"
 EXPECTED_PIECES=15
-[ "$SELFTEST" = 1 ] && EXPECTED_PIECES=16
+[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=16
+# Leg F's counterfactual: no placed room writes 1000 brick cells, so SELFTEST=1 fails there.
+ROOM_BRICK_MIN=30
+[ "$SELFTEST" = 1 ] && ROOM_BRICK_MIN=1000
+# Leg G's counterfactual: no placed room writes 100000 iron bars or crafting tables.
+IRON_BARS_MIN=1
+CRAFTING_TABLE_MIN=1
+[ "$SELFTEST" = 3 ] && { IRON_BARS_MIN=100000; CRAFTING_TABLE_MIN=100000; }
+# Leg H's counterfactual: no corridor hangs 100000 beam cells between its legs.
+HANGING_MIN=1
+[ "$SELFTEST" = 4 ] && HANGING_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -300,8 +358,11 @@ case "$LOCATED" in
 esac
 UNKNOWN=$(ctl command "locate structure bettermineshafts:not_a_structure" | chat)
 echo "locate bettermineshafts:not_a_structure -> $UNKNOWN"
+# The pin refuses an unregistered structure type by id ("There is no structure with type …"); a
+# registered type with no nearby start answers "Could not find". Either is a refusal — what must
+# NOT happen is a located position.
 case "$UNKNOWN" in
-    "Could not find"*) ;;
+    "Could not find"*|"There is no structure with type"*) ;;
     *) fail "an unknown structure id was located: $UNKNOWN" ;;
 esac
 # The carried biome tag is exercised, not assumed: the located start's column must be in
@@ -444,10 +505,214 @@ case "$(state_at "$STAIR_X" "$((STAIR_Y + 1))" "$STAIR_Z")" in
     *) fail "the stair's passage is not open above its rail" ;;
 esac
 
-echo "PASS: bettermineshafts — $OAK generates its entrance (ladder at $LADDER_AT, doorway stone"
-echo "      bricks), corridor (rail at $RAIL_AT) and plank walls (at $PLANKS_AT) in a real level;"
-echo "      a stair piece climbs a branch four blocks (ascending rail at $STAIR_X $STAIR_Y"
-echo "      $STAIR_Z, entered and read back); the ice variant builds from its own packed_ice"
-echo "      palette; the located start is in $BIOME_HIT, an entry of the carried biome tag; the"
-echo "      readout reports $EXPECTED_PIECES pieces for the probe; and an id it does not carry is"
-echo "      refused"
+say "F: the workstation room writes a brick floor that can be read back"
+# `/bettermineshafts last` names the room's COUNT in its summary but prints a box only
+# for stairs, so the room is picked by its count and located by its own blocks. The
+# starts leg E already placed are in the readout's 256-entry ring; place more only if
+# none of the forceloaded chunks reports a room.
+ROOM_CHUNK=""
+for cx in 61 62 63 64 65 66 67; do
+    for cz in 61 62 63 64 65 66 67; do
+        LAST=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+        SUMMARY=$(echo "$LAST" | grep -m1 'last start' || true)
+        case "$SUMMARY" in
+            *"room "[1-9]*)
+                ROOM_CHUNK="$cx $cz"
+                echo "  chunk $cx,$cz: $SUMMARY"
+                break 2 ;;
+        esac
+    done
+done
+if [ -z "$ROOM_CHUNK" ]; then
+    for cx in 61 62 63 64 65 66 67; do
+        for cz in 61 62 63 64 65 66 67; do
+            PLACED=$(place "$OAK" "$((cx * 16 + 3))" "$((cz * 16 + 3))")
+            case "$PLACED" in Generated*) ;; *) continue ;; esac
+            LAST=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            SUMMARY=$(echo "$LAST" | grep -m1 'last start' || true)
+            case "$SUMMARY" in
+                *"room "[1-9]*)
+                    ROOM_CHUNK="$cx $cz"
+                    echo "  chunk $cx,$cz: $SUMMARY"
+                    break 2 ;;
+            esac
+        done
+    done
+fi
+[ -n "$ROOM_CHUNK" ] || fail "no start in the forceloaded chunks reports a workstation room"
+read -r RCX RCZ <<<"$ROOM_CHUNK"
+# A 3x3 grid of chunk columns around the start covers a room hung 9 blocks along a
+# corridor; each column is the 16x16x100 box leg C already proved fits the reply cap.
+i=0
+for dx in -1 0 1; do
+    for dz in -1 0 1; do
+        i=$((i + 1))
+        box "$(((RCX + dx) * 16))" "$(((RCZ + dz) * 16))" "$SCRATCH/room-$i.json"
+    done
+done
+FLOOR=$(brick_floor "$SCRATCH"/room-{1..9}.json)
+FY=$(echo "$FLOOR" | jq -r '.y')
+FN=$(echo "$FLOOR" | jq -r '.n')
+echo "  brick floor: y=$FY cells=$FN (need >= $ROOM_BRICK_MIN, SELFTEST=$SELFTEST)"
+[ "$FN" -ge "$ROOM_BRICK_MIN" ] \
+    || fail "no $ROOM_BRICK_MIN-cell brick level was written by the placed room: $FLOOR"
+read -r RX RY RZ <<<"$(echo "$FLOOR" | jq -r '.cell | .[0], .[1], .[2]' | tr '\n' ' ')"
+ROOM_STATE=$(state_at "$RX" "$RY" "$RZ")
+echo "ctl blocks $RX $RY $RZ -> $ROOM_STATE (the room's brick floor)"
+case "$ROOM_STATE" in
+    minecraft:stone_bricks*|minecraft:mossy_stone_bricks*|minecraft:cracked_stone_bricks*) ;;
+    *) fail "the room's floor cell at $RX $RY $RZ reads $ROOM_STATE" ;;
+esac
+
+say "H: the corridor legs' hanging supports hang between the leg lines"
+# `/bettermineshafts last` prints each corridor's box and leg columns (`at [lo, hi]`). A fresh
+# placement's first edge corridor is scanned whole: at the beam level (floor+5, the vault's
+# spring line) a complete oak_fence row must sit strictly between the leg columns at a beam
+# station (local z=8, seven blocks along from z=1), and no fence may sit on a leg column at
+# that level. Fresh placements are used so no later wave's carve can have overwritten the beam.
+BEAM_AT=""; BEAM_LO=""; BEAM_HI=""; BEAM_Y=""; BEAM_BETWEEN=0
+for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
+    read -r CX CZ <<<"$CH"
+    SX=$((CX * 16 + 3)); SZ=$((CZ * 16 + 3))
+    PLACED=$(place "$OAK" "$SX" "$SZ")
+    case "$PLACED" in Generated\ structure\ \"$OAK\"*) ;; *) echo "  chunk $CX,$CZ: $PLACED"; continue ;; esac
+    ctl wait 20 >/dev/null
+    resync "$SX" "$SZ"
+    LAST=$(ctl command "/bettermineshafts last $CX $CZ" | chat_all)
+    CORRIDOR=$(echo "$LAST" | grep -m1 ': corridor .* legs edge at' || true)
+    [ -n "$CORRIDOR" ] || { echo "  chunk $CX,$CZ: no edge corridor line"; continue; }
+    echo "  chunk $CX,$CZ: $CORRIDOR"
+    BOX=$(echo "$CORRIDOR" | sed -n \
+        's/.*box \[\([-0-9]*\), \([-0-9]*\), \([-0-9]*\)\]\.\.\[\([-0-9]*\), \([-0-9]*\), \([-0-9]*\)\].*/\1 \2 \3 \4 \5 \6/p')
+    [ -n "$BOX" ] || fail "could not read the corridor's box: $CORRIDOR"
+    read -r X1 Y1 Z1 X2 Y2 Z2 <<<"$BOX"
+    FACING=$(echo "$CORRIDOR" | sed -n 's/.*facing \([a-z]*\) legs.*/\1/p')
+    LOHI=$(echo "$CORRIDOR" | sed -n 's/.*legs edge at \[\([-0-9]*\), \([-0-9]*\)\].*/\1 \2/p')
+    [ -n "$FACING" ] && [ -n "$LOHI" ] || fail "could not read facing/leg columns: $CORRIDOR"
+    read -r LO HI <<<"$LOHI"
+    BY=$((Y1 + 5))
+    case "$FACING" in
+        south) SEC=0; MAIN=2; STATION=$((Z1 + 8)) ;;
+        north) SEC=0; MAIN=2; STATION=$((Z2 - 8)) ;;
+        east)  SEC=2; MAIN=0; STATION=$((X1 + 8)) ;;
+        west)  SEC=2; MAIN=0; STATION=$((X2 - 8)) ;;
+        *) fail "unknown corridor facing: $FACING" ;;
+    esac
+    ctl blocks "$X1" "$Y1" "$Z1" "$X2" "$Y2" "$Z2" > "$SCRATCH/hanging.json"
+    BEAM_JSON=$(jq -c --argjson beamY "$BY" --argjson lo "$LO" --argjson hi "$HI" \
+        --argjson sec "$SEC" --argjson main "$MAIN" --argjson station "$STATION" '
+        [.blocks[] | select(.[3] | startswith("minecraft:oak_fence"))] as $f
+        | ($f | map(select(.[1] == $beamY))) as $atY
+        | { between: ($atY | map(select(.[$sec] > $lo and .[$sec] < $hi)) | length),
+            onlegs: ($atY | map(select(.[$sec] == $lo or .[$sec] == $hi)) | length),
+            row: ($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length),
+            cell: (($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station))
+                    | .[0]) // [0, 0, 0]) }' "$SCRATCH/hanging.json")
+    ROW_N=$(echo "$BEAM_JSON" | jq -r '.row')
+    BETWEEN_N=$(echo "$BEAM_JSON" | jq -r '.between')
+    ONLEGS_N=$(echo "$BEAM_JSON" | jq -r '.onlegs')
+    ROW_WANT=$((HI - LO - 1))
+    echo "  hanging beam: y=$BY between=$BETWEEN_N onlegs=$ONLEGS_N stationRow=$ROW_N/$ROW_WANT (facing $FACING)"
+    if [ "$ROW_N" = "$ROW_WANT" ] && [ "$ONLEGS_N" = 0 ]; then
+        BEAM_LO=$LO; BEAM_HI=$HI; BEAM_Y=$BY; BEAM_BETWEEN=$BETWEEN_N
+        BEAM_AT=$(echo "$BEAM_JSON" | jq -r '.cell | .[0], .[1], .[2]' | tr '\n' ' ')
+        break
+    fi
+done
+[ -n "$BEAM_AT" ] \
+    || fail "no placed corridor hung a complete support beam between its leg lines (SELFTEST=$SELFTEST)"
+read -r BX BYY BZ <<<"$BEAM_AT"
+BEAM_STATE=$(block_at "$BX" "$BYY" "$BZ")
+echo "ctl block $BX $BYY $BZ -> $BEAM_STATE (a hanging beam cell between legs at [$BEAM_LO, $BEAM_HI])"
+case "$BEAM_STATE" in
+    minecraft:oak_fence*) ;;
+    *) fail "the hanging beam cell at $BX $BYY $BZ reads $BEAM_STATE" ;;
+esac
+# Screenshot legs: stand beside the beam and capture the frame for the vision check.
+if [ -n "${BEAM_SHOT:-}" ]; then
+    # Night vision so the underground frame is readable; stand three blocks north of the
+    # beam row's centre at beam height and shoot before gravity pulls the player away.
+    ctl command "effect give @s minecraft:night_vision infinite 0" >/dev/null 2>&1 || true
+    ctl tp "$((BX + 2)).5 $((BYY + 1)) $((BZ - 3)).5" >/dev/null 2>&1 || true
+    ctl wait 3 >/dev/null
+    ctl screenshot "$BEAM_SHOT" >/dev/null 2>&1 || echo "screenshot failed (recorded, parsed counts stand)" >&2
+    echo "screenshot -> $BEAM_SHOT" >&2
+    ctl command "effect clear @s minecraft:night_vision" >/dev/null 2>&1 || true
+fi
+echo "  hanging supports: between=$BEAM_BETWEEN (need >= $HANGING_MIN), legs [$BEAM_LO, $BEAM_HI] at y $BEAM_Y, SELFTEST=$SELFTEST"
+[ "$BEAM_BETWEEN" -ge "$HANGING_MIN" ] \
+    || fail "no $HANGING_MIN-cell hanging beam between the leg lines: $BEAM_BETWEEN"
+
+say "G: the room's conditional decorations — covered-ceiling bars, half-chance crafting table"
+# Both decorations are rolls, not guaranteed signatures: bars need a covered ceiling cell
+# AND nextInt(5)==0; the table is a 50% roll. Sweep the whole 7x7 forceload area (every
+# structure legs C/E placed), not just one room's nine columns, so a room that lost its roll
+# cannot hide the one that won. One placement wave covers a sweep that finds neither.
+DECOR_FILES=()
+scan_columns() { # prefix
+    local prefix=$1 cx cz i=0
+    # Each sweep replaces the world's earlier placements; keep only its own cells so a
+    # read-back never targets a bar/table a later wave overwrote.
+    DECOR_FILES=()
+    for cx in 61 62 63 64 65 66 67; do
+        for cz in 61 62 63 64 65 66 67; do
+            i=$((i + 1))
+            F="$SCRATCH/$prefix-$i.json"
+            box "$((cx * 16))" "$((cz * 16))" "$F"
+            DECOR_FILES+=("$F")
+        done
+    done
+}
+recount() {
+    IRON_N=$(sum_count minecraft:iron_bars "${DECOR_FILES[@]}")
+    CRAFT_N=$(sum_count minecraft:crafting_table "${DECOR_FILES[@]}")
+}
+scan_columns decor0
+recount
+BRICK_CHECK=$(sum_count minecraft:stone_bricks "${DECOR_FILES[@]}")
+echo "  sweep 0: iron_bars=$IRON_N crafting_table=$CRAFT_N stone_bricks=$BRICK_CHECK (reader sanity)"
+[ "$BRICK_CHECK" -ge 1 ] || fail "the column sweep cannot see even the room's bricks: harness broken"
+WAVE=0
+while { [ "$IRON_N" -lt 1 ] || [ "$CRAFT_N" -lt 1 ]; } && [ "$WAVE" -lt 2 ]; do
+    WAVE=$((WAVE + 1))
+    for cx in 61 62 63 64 65 66 67; do
+        for cz in 61 62 63 64 65 66 67; do
+            PLACED=$(place "$OAK" "$((cx * 16 + 3))" "$((cz * 16 + 3))")
+            case "$PLACED" in Generated*) ;; *) echo "  wave $WAVE chunk $cx,$cz: $PLACED" ;; esac
+        done
+    done
+    scan_columns "decor$WAVE"
+    recount
+    echo "  sweep $WAVE: iron_bars=$IRON_N crafting_table=$CRAFT_N"
+done
+IRON_POS=$(pos_in_boxes minecraft:iron_bars "${DECOR_FILES[@]}")
+CRAFT_POS=$(pos_in_boxes minecraft:crafting_table "${DECOR_FILES[@]}")
+if [ "$IRON_POS" != null ] && [ -n "$IRON_POS" ]; then
+    read -r IX IY IZ <<<"$(echo "$IRON_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+    IRON_STATE=$(state_at "$IX" "$IY" "$IZ")
+    echo "ctl blocks $IX $IY $IZ -> $IRON_STATE (a room's iron-bar column)"
+    case "$IRON_STATE" in
+        minecraft:iron_bars*) ;;
+        *) fail "the room's iron bar at $IX $IY $IZ reads $IRON_STATE" ;;
+    esac
+fi
+if [ "$CRAFT_POS" != null ] && [ -n "$CRAFT_POS" ]; then
+    read -r TX TY TZ <<<"$(echo "$CRAFT_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+    CRAFT_STATE=$(state_at "$TX" "$TY" "$TZ")
+    echo "ctl blocks $TX $TY $TZ -> $CRAFT_STATE (the room's crafting table)"
+    case "$CRAFT_STATE" in
+        minecraft:crafting_table*) ;;
+        *) fail "the room's crafting table at $TX $TY $TZ reads $CRAFT_STATE" ;;
+    esac
+fi
+echo "  room decorations: iron_bars=$IRON_N (need >= $IRON_BARS_MIN), crafting_table=$CRAFT_N (need >= $CRAFTING_TABLE_MIN), SELFTEST=$SELFTEST"
+[ "$IRON_N" -ge "$IRON_BARS_MIN" ] \
+    || fail "no $IRON_BARS_MIN-cell iron-bar total was written by the covered-ceiling roll: $IRON_N"
+[ "$CRAFT_N" -ge "$CRAFTING_TABLE_MIN" ] \
+    || fail "no $CRAFTING_TABLE_MIN-cell crafting-table total was written by the 50% roll: $CRAFT_N"
+
+echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
+echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
+echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
+echo "      oak_fence beam between legs [$BEAM_LO, $BEAM_HI] at y=$BEAM_Y read back at $BEAM_AT;"
+echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused"

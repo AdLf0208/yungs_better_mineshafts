@@ -334,6 +334,8 @@ pub struct PieceSpec {
     pub depth: i32,
     /// Corridors only: the wall openings for the branches and rooms hanging off this segment.
     pub openings: Vec<Opening>,
+    /// Corridors only: which line the piece's legs stand on, from the config's `legVariant`.
+    pub leg_variant: LegVariant,
 }
 
 impl PieceSpec {
@@ -463,6 +465,8 @@ pub struct LayoutRequest {
     pub world_max_y: i32,
     /// The most pieces this start may emit.
     pub budget: usize,
+    /// The config's `legVariant`: which interior line a corridor's legs stand on.
+    pub leg_variant: LegVariant,
 }
 
 impl LayoutRequest {
@@ -475,6 +479,7 @@ impl LayoutRequest {
             world_min_y: -64,
             world_max_y: 320,
             budget: MAX_PIECES,
+            leg_variant: LegVariant::Edge,
         }
     }
 }
@@ -584,6 +589,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         facing: request.facing,
         depth: -1,
         openings: Vec::new(),
+        leg_variant: request.leg_variant,
     };
     push(&mut assembly, entrance, request.budget);
 
@@ -607,6 +613,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             facing: request.facing,
             depth,
             openings: Vec::new(),
+            leg_variant: request.leg_variant,
         };
         let Some(corridor_index) = push(&mut assembly, corridor, request.budget) else {
             break;
@@ -646,6 +653,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     facing: side,
                     depth,
                     openings: Vec::new(),
+                    leg_variant: request.leg_variant,
                 };
                 if push(&mut assembly, branch, request.budget).is_none() {
                     break;
@@ -679,6 +687,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 facing: side,
                 depth,
                 openings: Vec::new(),
+                leg_variant: request.leg_variant,
             };
             push(&mut assembly, room, request.budget);
         }
@@ -860,6 +869,37 @@ pub fn branch_supports(length: i32, seed: u64) -> Vec<i32> {
         }
     }
     supports
+}
+
+/// The two interior columns a corridor's legs stand on, per `BigTunnel.generateLegsVariant1/2`:
+/// `edge` uses the cells beside the walls (`1` and `w-2`), `inner` the cells one step further in
+/// (`2` and `w-3`). A 9-wide corridor therefore separates to `[1, 7]` and `[2, 6]`.
+pub fn corridor_leg_columns(width: i32, variant: LegVariant) -> [i32; 2] {
+    match variant {
+        LegVariant::Edge => [1, width - 2],
+        LegVariant::Inner => [2, width - 3],
+    }
+}
+
+/// The local height of the beam the corridor legs hang between them: the vault's spring line
+/// (`write_corridor` carves 7 wide up to y 5), well above the floor and the rail at y 1.
+pub const HANGING_BEAM_Y: i32 = 5;
+
+/// The cells of the supports hung between a corridor's two leg lines
+/// (`BigTunnel.generateLegsVariant1/2`): at stations seven blocks apart along the segment, a beam
+/// of the palette's support block spans the columns strictly between the legs at
+/// [`HANGING_BEAM_Y`]. Local `[x, y, z]` cells, `y` above the floor, never on a leg column.
+pub fn hanging_support_cells(width: i32, length: i32, variant: LegVariant) -> Vec<[i32; 3]> {
+    let [lo, hi] = corridor_leg_columns(width, variant);
+    let mut cells = Vec::new();
+    let mut z = 1;
+    while z < length {
+        for x in (lo + 1)..hi {
+            cells.push([x, HANGING_BEAM_Y, z]);
+        }
+        z += 7;
+    }
+    cells
 }
 
 /// `BigTunnel.buildGravelDeposits`: with `chance` over each z, a pile on the left when the draw is
@@ -1204,6 +1244,7 @@ mod tests {
             world_min_y: -64,
             world_max_y: 320,
             budget: MAX_PIECES,
+            leg_variant: LegVariant::Edge,
         }
     }
 
@@ -1626,6 +1667,90 @@ mod tests {
         }
         assert_eq!(Facing::from_roll(0), Facing::South);
         assert_eq!(Facing::from_roll(2), Facing::North);
+    }
+
+    #[test]
+    fn the_corridor_legs_stand_on_the_variants_column_and_never_on_the_other() {
+        // `BigTunnel.generateLegsVariant1/2` puts the corridor's legs on its edges or on its inner
+        // line; `legVariant` in the carried config picks which. A 9-wide corridor's edges are 1 and
+        // 7, its inner line 2 and 6 — the two pairs never share a column, so a scanned corridor can
+        // tell the variants apart.
+        let width = CORRIDOR_DIMS[0];
+        let edge = corridor_leg_columns(width, LegVariant::Edge);
+        let inner = corridor_leg_columns(width, LegVariant::Inner);
+        for pair in [edge, inner] {
+            assert_ne!(pair[0], pair[1], "{pair:?} is not two distinct columns");
+            assert_eq!(
+                pair[0] + pair[1],
+                width - 1,
+                "{pair:?} is not symmetric about the corridor's centre"
+            );
+            for x in pair {
+                assert!(
+                    x > 0 && x < width - 1,
+                    "{x} is not inside the corridor's interior (walls at 0 and {})",
+                    width - 1
+                );
+            }
+        }
+        assert_eq!(edge, [1, width - 2]);
+        assert_eq!(inner, [2, width - 3]);
+        assert!(
+            !edge.iter().any(|x| inner.contains(x)),
+            "the variants share a column: {edge:?} vs {inner:?}"
+        );
+    }
+
+    #[test]
+    fn hanging_supports_span_between_the_leg_lines_and_never_on_them() {
+        // `BigTunnel.generateLegsVariant1/2` hangs supports between the leg lines: a beam seven
+        // blocks along the segment spans the columns strictly between the legs, above the floor.
+        // A beam on a leg column, at floor level, or outside the variant's lines fails here.
+        let (width, length) = (CORRIDOR_DIMS[0], CORRIDOR_DIMS[2]);
+        for variant in [LegVariant::Edge, LegVariant::Inner] {
+            let legs = corridor_leg_columns(width, variant);
+            let cells = hanging_support_cells(width, length, variant);
+            assert!(!cells.is_empty(), "{variant:?}: no hanging supports");
+            for [x, y, z] in &cells {
+                assert!(
+                    *x > legs[0] && *x < legs[1],
+                    "{variant:?}: cell x={x} is not strictly between the leg columns {legs:?}"
+                );
+                assert_eq!(*y, HANGING_BEAM_Y, "{variant:?}: beam height");
+                assert!(*y > 0, "{variant:?}: beam is not above the floor");
+                assert!(
+                    *z >= 0 && *z < length,
+                    "{variant:?}: station z={z} is outside the segment"
+                );
+            }
+            let mut stations: Vec<i32> = cells.iter().map(|cell| cell[2]).collect();
+            stations.sort_unstable();
+            stations.dedup();
+            assert_eq!(
+                stations,
+                [1, 8, 15, 22],
+                "{variant:?}: beam stations are not seven blocks apart from z=1"
+            );
+            for z in &stations {
+                let row: Vec<i32> = cells
+                    .iter()
+                    .filter(|cell| cell[2] == *z)
+                    .map(|cell| cell[0])
+                    .collect();
+                assert_eq!(
+                    row,
+                    (legs[0] + 1..legs[1]).collect::<Vec<_>>(),
+                    "{variant:?} z={z}: the beam does not span the whole gap between the legs"
+                );
+            }
+        }
+        // The edge variant's wider gap carries a wider beam than the inner variant's.
+        let edge_n = hanging_support_cells(width, length, LegVariant::Edge).len();
+        let inner_n = hanging_support_cells(width, length, LegVariant::Inner).len();
+        assert!(
+            edge_n > inner_n,
+            "edge beam ({edge_n} cells) should span more than the inner beam ({inner_n})"
+        );
     }
 
     #[test]
