@@ -11,7 +11,7 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1)` — the numbers
+#      `17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1, ore deposits 0, zombie rooms 0)` — the numbers
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs and turns included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
@@ -89,6 +89,14 @@
 #      `ctl blocks` for its planks and its inter-floor ladder (read back with
 #      `ctl block`), and one upper continuation's box is scanned and read back.
 #   SELFTEST=8    leg L demanding an impossible intersection5 count (100000): FAIL + EXIT:1.
+#   M. end-of-chain pieces (0.2.9): `/bettermineshafts last` prints every ore
+#      deposit (with its ore type) and zombie room box. A placed start must show
+#      both kinds ending a run; the first ore deposit whose scanned box holds its
+#      ore block and the first zombie room whose box holds a spawner are read
+#      back with `ctl block` (ore id / spawner id). Zombie rooms are a 2% roll
+#      off end pieces, so the sweep widens (57..71, then 53..75 in default mode)
+#      until both kinds have been seen.
+#   SELFTEST=9    leg M demanding an impossible end-piece count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -376,6 +384,9 @@ INTERSECTION_MIN=1
 # Leg L's counterfactual: no placed start shows 100000 complete intersection5s.
 INTERSECTION5_MIN=1
 [ "$SELFTEST" = 8 ] && INTERSECTION5_MIN=100000
+# Leg M's counterfactual: no placed start shows 100000 of either end piece.
+END_MIN=1
+[ "$SELFTEST" = 9 ] && END_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1298,6 +1309,148 @@ case "$UPPER_STATE" in
     *) fail "the upper-continuation cell at $U_CELL_X $U_CELL_Y $U_CELL_Z reads $UPPER_STATE" ;;
 esac
 
+say "M: a placed start's branch run ends in an ore deposit and a zombie-villager room"
+# `/bettermineshafts last` prints every ore_deposit (with its ore type) and
+# zombie_room box. Those are upstream's end-of-chain pieces
+# (`BetterMineshaftGenerator.java:34-60`): once the chain is spent, the next
+# segment is a zombie room on a 2% roll, else an ore deposit, and it spawns no
+# successor. The leg sweeps placements, records both kinds' boxes, then scans
+# the first ore deposit holding its ore block and the first zombie room
+# holding a spawner, reading one cell of each back with `ctl block`.
+ORE_FOUND_N=0; ZOMBIE_FOUND_N=0
+ORE_CANDS=(); ZOMBIE_CANDS=()
+analyse_end_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing oword otype
+    local otype_local=""
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing oword otype <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in south|north|east|west) ;; *) continue ;; esac
+        case "$kind" in
+            ore_deposit)
+                otype_local=${otype:-cobble}
+                ORE_FOUND_N=$((ORE_FOUND_N + 1))
+                ORE_CANDS+=("$x1|$y1|$z1|$x2|$y2|$z2|$facing|$otype_local|$label")
+                ;;
+            zombie_room)
+                ZOMBIE_FOUND_N=$((ZOMBIE_FOUND_N + 1))
+                ZOMBIE_CANDS+=("$x1|$y1|$z1|$x2|$y2|$z2|$facing|$label")
+                ;;
+        esac
+    done < <(printf '%s\n' "$text" | grep -E ': (ore_deposit|zombie_room) [0-9]+ box ' || true)
+}
+end_sweep() { # cx1 cx2 cz1 cz2 skip_mode(0=none,1=skip 61..67,2=skip 57..71)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            if [ "$skip" = 2 ] && [ "$cx" -ge 57 ] && [ "$cx" -le 71 ] && [ "$cz" -ge 57 ] && [ "$cz" -le 71 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_end_last "$cx,$cz" "$last"
+            if [ "$ORE_FOUND_N" -ge "$END_MIN" ] && [ "$ZOMBIE_FOUND_N" -ge "$END_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  end pieces at chunk $cx,$cz: ore_deposits=$ORE_FOUND_N zombie_rooms=$ZOMBIE_FOUND_N"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! end_sweep 61 67 61 67 0; then
+    echo "  end pieces ore=$ORE_FOUND_N zombie=$ZOMBIE_FOUND_N (need >= $END_MIN each); widening the sweep"
+    end_sweep 57 71 57 71 1 || true
+fi
+if [ "$END_MIN" = 1 ] && { [ "$ORE_FOUND_N" -lt 1 ] || [ "$ZOMBIE_FOUND_N" -lt 1 ]; }; then
+    echo "  end pieces ore=$ORE_FOUND_N zombie=$ZOMBIE_FOUND_N; widening once more (default mode only)"
+    end_sweep 53 75 53 75 2 || true
+fi
+echo "  end pieces: ore_deposits=$ORE_FOUND_N (need >= $END_MIN), zombie_rooms=$ZOMBIE_FOUND_N (need >= $END_MIN), SELFTEST=$SELFTEST"
+[ "$ORE_FOUND_N" -ge "$END_MIN" ] \
+    || fail "no placed start showed a $END_MIN ore deposit ending a run (found $ORE_FOUND_N ore deposits, $ZOMBIE_FOUND_N zombie rooms)"
+[ "$ZOMBIE_FOUND_N" -ge "$END_MIN" ] \
+    || fail "no placed start showed a $END_MIN zombie-villager room ending a run (found $ZOMBIE_FOUND_N zombie rooms, $ORE_FOUND_N ore deposits)"
+# Scan ore candidates until one's box holds its ore block, then read that cell back.
+ORE_CELL=""; ORE_CHUNK=""; ORE_TYPE_FOUND=""
+for cand in "${ORE_CANDS[@]}"; do
+    IFS='|' read -r OX1 OY1 OZ1 OX2 OY2 OZ2 OFACING OTYPE OLABEL <<<"$cand" || true
+    case "$OTYPE" in
+        cobble) ORE_BLOCK=minecraft:cobblestone ;;
+        coal) ORE_BLOCK=minecraft:coal_ore ;;
+        iron) ORE_BLOCK=minecraft:iron_ore ;;
+        redstone) ORE_BLOCK=minecraft:redstone_ore ;;
+        gold) ORE_BLOCK=minecraft:gold_ore ;;
+        lapis) ORE_BLOCK=minecraft:lapis_ore ;;
+        emerald) ORE_BLOCK=minecraft:emerald_ore ;;
+        diamond) ORE_BLOCK=minecraft:diamond_ore ;;
+        *) fail "unknown ore type in readout: $OTYPE" ;;
+    esac
+    read -r OCX OCZ <<<"${OLABEL/,/ }"
+    go_to_site $((OCX * 16)) $((OCZ * 16))
+    resync $((OCX * 16)) $((OCZ * 16))
+    ctl blocks "$OX1" "$OY1" "$OZ1" "$OX2" "$OY2" "$OZ2" > "$SCRATCH/ore-deposit.json"
+    ORE_N=$(count_of "$SCRATCH/ore-deposit.json" "$ORE_BLOCK")
+    ORE_COBBLE_N=$(count_of "$SCRATCH/ore-deposit.json" minecraft:cobblestone)
+    echo "  ore deposit box [$OX1,$OY1,$OZ1]..[$OX2,$OY2,$OZ2] facing $OFACING ore $OTYPE at chunk $OLABEL: $ORE_BLOCK=$ORE_N cobblestone=$ORE_COBBLE_N"
+    if [ "$ORE_N" -ge 1 ]; then
+        ORE_POS=$(pos_in_box "$SCRATCH/ore-deposit.json" "$ORE_BLOCK")
+        read -r ORE_X ORE_Y ORE_Z <<<"$(echo "$ORE_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        ORE_STATE=$(block_at "$ORE_X" "$ORE_Y" "$ORE_Z")
+        echo "ctl block $ORE_X $ORE_Y $ORE_Z -> $ORE_STATE (the ore deposit's $OTYPE ore at chunk $OLABEL)"
+        case "$ORE_STATE" in
+            "$ORE_BLOCK"*) ;;
+            *) fail "the ore cell at $ORE_X $ORE_Y $ORE_Z reads $ORE_STATE, want $ORE_BLOCK" ;;
+        esac
+        ORE_CELL="$ORE_X $ORE_Y $ORE_Z"; ORE_CHUNK=$OLABEL; ORE_TYPE_FOUND=$OTYPE
+        break
+    fi
+done
+[ -n "$ORE_CELL" ] || fail "no scanned ore-deposit box held its ore block"
+# Scan zombie-room candidates until one's box holds a spawner, then read it back.
+ZOMBIE_CELL=""; ZOMBIE_CHUNK=""
+for cand in "${ZOMBIE_CANDS[@]}"; do
+    IFS='|' read -r ZX1 ZY1 ZZ1 ZX2 ZY2 ZZ2 ZFACING ZLABEL <<<"$cand" || true
+    read -r ZCX ZCZ <<<"${ZLABEL/,/ }"
+    go_to_site $((ZCX * 16)) $((ZCZ * 16))
+    resync $((ZCX * 16)) $((ZCZ * 16))
+    ctl blocks "$ZX1" "$ZY1" "$ZZ1" "$ZX2" "$ZY2" "$ZZ2" > "$SCRATCH/zombie-room.json"
+    Z_SPAWNERS=$(count_of "$SCRATCH/zombie-room.json" minecraft:spawner)
+    Z_STONE=$(count_of "$SCRATCH/zombie-room.json" minecraft:stone)
+    Z_BEDS=$(count_of "$SCRATCH/zombie-room.json" minecraft:black_bed)
+    Z_BARRELS=$(count_of "$SCRATCH/zombie-room.json" minecraft:barrel)
+    echo "  zombie room box [$ZX1,$ZY1,$ZZ1]..[$ZX2,$ZY2,$ZZ2] facing $ZFACING at chunk $ZLABEL: spawner=$Z_SPAWNERS stone=$Z_STONE black_bed=$Z_BEDS barrel=$Z_BARRELS"
+    if [ "$Z_SPAWNERS" -ge 1 ]; then
+        Z_POS=$(pos_in_box "$SCRATCH/zombie-room.json" minecraft:spawner)
+        read -r Z_X Z_Y Z_Z <<<"$(echo "$Z_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        ZOMBIE_STATE=$(block_at "$Z_X" "$Z_Y" "$Z_Z")
+        echo "ctl block $Z_X $Z_Y $Z_Z -> $ZOMBIE_STATE (the zombie room's spawner at chunk $ZLABEL)"
+        case "$ZOMBIE_STATE" in
+            minecraft:spawner*) ;;
+            *) fail "the spawner cell at $Z_X $Z_Y $Z_Z reads $ZOMBIE_STATE" ;;
+        esac
+        ZOMBIE_CELL="$Z_X $Z_Y $Z_Z"; ZOMBIE_CHUNK=$ZLABEL
+        break
+    fi
+done
+[ -n "$ZOMBIE_CELL" ] || fail "no scanned zombie-room box held a spawner"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1306,4 +1459,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back"

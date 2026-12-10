@@ -69,6 +69,18 @@ pub const INTERSECTION5_UPPER_RISE: i32 = 5;
 /// roll (and past the third segment, before the end-of-chain guard) a segment
 /// is an `Intersection5`.
 pub const INTERSECTION5_ROLL_MIN: i32 = 60;
+/// `OreDeposit`'s bounds (`SECONDARY_AXIS_LEN`/`Y_AXIS_LEN`/`MAIN_AXIS_LEN`
+/// `OreDeposit.java:57-60`): 5 wide, 5 high, 4 long — the end-of-chain piece
+/// that replaces a tunnel segment once the chain is spent.
+pub const ORE_DEPOSIT_DIMS: [i32; 3] = [5, 5, 4];
+/// `ZombieVillagerRoom`'s bounds (`ZombieVillagerRoom.java:26-29`): 7×5×7, the
+/// other end-of-chain piece, wider than the tunnel it ends.
+pub const ZOMBIE_ROOM_DIMS: [i32; 3] = [7, 5, 7];
+/// `ConfigModule.SpawnRates.zombieVillagerRoomSpawnRate` (default 2,
+/// `ConfigModule.java:35`): at the end of the chain the segment's existing
+/// `nextInt(100)` roll below this value places a zombie-villager room instead
+/// of an ore deposit (`BetterMineshaftGenerator.java:35-36`).
+pub const ZOMBIE_VILLAGER_ROOM_ROLL_MAX: i32 = 2;
 /// `BetterMineshaftGenerator.generateAndAddSmallTunnelPiece`: a `nextInt(100)` at or above this
 /// places a stair instead of a straight segment.
 pub const STAIRS_ROLL_MIN: i32 = 80;
@@ -94,10 +106,10 @@ pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4;
 /// The straight run of a branch corridor, in segments: upstream's
 /// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
 /// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
-/// (`BetterMineshaftGenerator.java:35`). The port has no end-of-chain piece kinds yet, so the
-/// nine segments are branch/stair/turn/intersection pieces, and the bound counts a
-/// run's total segments — an intersection's three continuations included — not
-/// just the depth of one path through it.
+/// (`BetterMineshaftGenerator.java:35`). The ninth segment is that end-of-chain
+/// piece (ore deposit or zombie-villager room), and the bound counts a run's
+/// total segments — an intersection's continuations included — not just the
+/// depth of one path through it.
 pub const MAX_BRANCH_SEGMENTS: usize = SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize;
 /// The required biome entries of `has_structure/better_mineshaft_oak.json` (the other three are
 /// optional Terralith/Vibrant Journeys/NeoForge entries).
@@ -334,6 +346,10 @@ pub enum PieceKind {
     Intersection4,
     /// The 5×10×5 two-floor layered intersection (`LayeredIntersection5`).
     Intersection5,
+    /// The 5×5×4 end-of-chain ore deposit (`OreDeposit`).
+    OreDeposit,
+    /// The 7×5×7 end-of-chain zombie-villager room (`ZombieVillagerRoom`).
+    ZombieVillagerRoom,
     /// The 10×5×5 workstation room.
     Room,
 }
@@ -348,6 +364,8 @@ impl PieceKind {
             Self::Turn => "turn",
             Self::Intersection4 => "intersection4",
             Self::Intersection5 => "intersection5",
+            Self::OreDeposit => "ore_deposit",
+            Self::ZombieVillagerRoom => "zombie_room",
             Self::Room => "room",
         }
     }
@@ -361,6 +379,8 @@ impl PieceKind {
             "turn" => Some(Self::Turn),
             "intersection4" => Some(Self::Intersection4),
             "intersection5" => Some(Self::Intersection5),
+            "ore_deposit" => Some(Self::OreDeposit),
+            "zombie_room" => Some(Self::ZombieVillagerRoom),
             "room" => Some(Self::Room),
             _ => None,
         }
@@ -399,6 +419,109 @@ impl TurnDirection {
             Self::Left => left_of(incoming),
             Self::Right => right_of(incoming),
         }
+    }
+}
+
+/// Which ore an [`PieceKind::OreDeposit`] is made of: upstream's `OreType`
+/// (`OreDeposit.java:25-33`), saved as the int `OreType` (`:79`). The cumulative
+/// thresholds are the config's weights (`ConfigModule.Ores`, defaults cobble 50,
+/// coal 20, iron 9, redstone 7, gold 7, lapis 3, emerald 3, diamond 1) stacked
+/// in enum order, so a `nextInt(100)` roll below a type's threshold selects it
+/// (`OreDeposit.addChildren:95-103`); a roll past every threshold — impossible
+/// for `nextInt(100)` with the defaults — leaves the cobble default (`:108-109`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OreType {
+    Cobble,
+    Coal,
+    Iron,
+    Redstone,
+    Gold,
+    Lapis,
+    Emerald,
+    Diamond,
+}
+
+impl OreType {
+    pub const ALL: [Self; 8] = [
+        Self::Cobble,
+        Self::Coal,
+        Self::Iron,
+        Self::Redstone,
+        Self::Gold,
+        Self::Lapis,
+        Self::Emerald,
+        Self::Diamond,
+    ];
+
+    /// The saved int (`OreDeposit.java:26-33`'s first enum argument).
+    pub fn value(self) -> i32 {
+        match self {
+            Self::Cobble => 0,
+            Self::Coal => 1,
+            Self::Iron => 2,
+            Self::Redstone => 3,
+            Self::Gold => 4,
+            Self::Lapis => 5,
+            Self::Emerald => 6,
+            Self::Diamond => 7,
+        }
+    }
+
+    pub fn from_value(value: i32) -> Option<Self> {
+        Self::ALL.iter().copied().find(|ore| ore.value() == value)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cobble => "cobble",
+            Self::Coal => "coal",
+            Self::Iron => "iron",
+            Self::Redstone => "redstone",
+            Self::Gold => "gold",
+            Self::Lapis => "lapis",
+            Self::Emerald => "emerald",
+            Self::Diamond => "diamond",
+        }
+    }
+
+    /// The vanilla block the deposit is made of (`OreDeposit.java:26-33`).
+    pub fn block_id(self) -> &'static str {
+        match self {
+            Self::Cobble => "minecraft:cobblestone",
+            Self::Coal => "minecraft:coal_ore",
+            Self::Iron => "minecraft:iron_ore",
+            Self::Redstone => "minecraft:redstone_ore",
+            Self::Gold => "minecraft:gold_ore",
+            Self::Lapis => "minecraft:lapis_ore",
+            Self::Emerald => "minecraft:emerald_ore",
+            Self::Diamond => "minecraft:diamond_ore",
+        }
+    }
+
+    /// The cumulative `nextInt(100)` threshold at or above which this type is
+    /// possible (`OreDeposit.java:26-33`: each threshold is the config weight
+    /// plus the previous type's threshold).
+    pub fn threshold(self) -> i32 {
+        match self {
+            Self::Cobble => 50,
+            Self::Coal => 70,
+            Self::Iron => 79,
+            Self::Redstone => 86,
+            Self::Gold => 93,
+            Self::Lapis => 96,
+            Self::Emerald => 99,
+            Self::Diamond => 100,
+        }
+    }
+
+    /// The ore a `nextInt(100)` roll selects: the first type whose cumulative
+    /// threshold is above the roll, else the cobble default.
+    pub fn from_roll(roll: i32) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|ore| roll < ore.threshold())
+            .unwrap_or(Self::Cobble)
     }
 }
 
@@ -445,6 +568,11 @@ pub struct PieceSpec {
     /// Turns only: which way the run leaves the piece. `None` on every other kind,
     /// and on a saved piece from before the turn kind existed (no `turn` field).
     pub turn: Option<TurnDirection>,
+    /// Ore deposits only: which ore the deposit is made of, drawn by
+    /// `OreDeposit.addChildren` after the piece is placed. `None` on every
+    /// other kind; an ore-deposit tag saved without the field loads as
+    /// [`OreType::Cobble`], upstream's `getInt` default (see `pieces`).
+    pub ore: Option<OreType>,
 }
 
 impl PieceSpec {
@@ -483,6 +611,8 @@ impl PieceSpec {
             PieceKind::Turn => TURN_DIMS,
             PieceKind::Intersection4 => INTERSECTION4_DIMS,
             PieceKind::Intersection5 => INTERSECTION5_DIMS,
+            PieceKind::OreDeposit => ORE_DEPOSIT_DIMS,
+            PieceKind::ZombieVillagerRoom => ZOMBIE_ROOM_DIMS,
             PieceKind::Room => ROOM_DIMS,
         };
         let height = if self.kind == PieceKind::Entrance {
@@ -543,10 +673,10 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2)`.
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -556,6 +686,8 @@ impl Assembly {
             self.count(PieceKind::Intersection4),
             self.count(PieceKind::Intersection5),
             self.count(PieceKind::Room),
+            self.count(PieceKind::OreDeposit),
+            self.count(PieceKind::ZombieVillagerRoom),
         );
         if self.truncated {
             text.push_str(", truncated by the budget");
@@ -706,6 +838,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         openings: Vec::new(),
         leg_variant: request.leg_variant,
         turn: None,
+        ore: None,
     };
     push(&mut assembly, entrance, request.budget);
 
@@ -731,6 +864,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             openings: Vec::new(),
             leg_variant: request.leg_variant,
             turn: None,
+            ore: None,
         };
         let Some(corridor_index) = push(&mut assembly, corridor, request.budget) else {
             break;
@@ -798,11 +932,21 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 // pieces, so a turn here also needs a successor segment inside
                 // the bound.
                 let roll = random.next_i32(100);
+                // End of chain (`BetterMineshaftGenerator.java:34-60`): the
+                // same roll decides — below the zombie-room rate a
+                // zombie-villager room, otherwise an ore deposit. The end
+                // piece is the run's ninth segment and spawns no successor.
+                // Reserved accounting is unchanged: a plain successor still
+                // needs its slot in the 9-total (checked above), and a
+                // reserved continuation keeps the slot it was promised.
+                let end_of_chain = chain > (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize;
+                let zombie_room = end_of_chain && roll < ZOMBIE_VILLAGER_ROOM_ROLL_MAX;
+                let ore_deposit = end_of_chain && !zombie_room;
                 let intersection = roll >= INTERSECTION4_ROLL_MIN
                     && chain > 2
                     && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
                     && run_segments + reserved + 4 <= MAX_BRANCH_SEGMENTS;
-                let stairs = !intersection && roll >= STAIRS_ROLL_MIN;
+                let stairs = !intersection && !end_of_chain && roll >= STAIRS_ROLL_MIN;
                 let turn = !intersection
                     && !stairs
                     && roll >= TURN_ROLL_MIN
@@ -824,7 +968,11 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 } else {
                     None
                 };
-                let dims = if intersection {
+                let dims = if zombie_room {
+                    ZOMBIE_ROOM_DIMS
+                } else if ore_deposit {
+                    ORE_DEPOSIT_DIMS
+                } else if intersection {
                     INTERSECTION4_DIMS
                 } else if intersection5 {
                     INTERSECTION5_DIMS
@@ -853,7 +1001,11 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     }
                 }
                 let branch = PieceSpec {
-                    kind: if intersection {
+                    kind: if zombie_room {
+                        PieceKind::ZombieVillagerRoom
+                    } else if ore_deposit {
+                        PieceKind::OreDeposit
+                    } else if intersection {
                         PieceKind::Intersection4
                     } else if intersection5 {
                         PieceKind::Intersection5
@@ -870,14 +1022,26 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     openings: Vec::new(),
                     leg_variant: request.leg_variant,
                     turn: turn_direction,
+                    ore: None,
                 };
-                if push(&mut assembly, branch, request.budget).is_none() {
+                let Some(piece_index) = push(&mut assembly, branch, request.budget) else {
                     // A colliding or unfunded segment spawns nothing, as
                     // upstream's null box does; queued siblings still place.
                     continue;
-                }
+                };
                 run_segments += 1;
-                if intersection {
+                if ore_deposit {
+                    // `OreDeposit.addChildren` (`:94-110`): after the piece is
+                    // placed, one `nextInt(100)` roll selects the ore type by
+                    // the cumulative thresholds, defaulting to cobble.
+                    assembly.pieces[piece_index].ore =
+                        Some(OreType::from_roll(random.next_i32(100)));
+                }
+                if zombie_room || ore_deposit {
+                    // End of chain: an end piece spawns no successor
+                    // (`ZombieVillagerRoom.addChildren` is empty;
+                    // `OreDeposit.addChildren` only chooses its type above).
+                } else if intersection {
                     for (cont_near, cont_facing) in
                         intersection_continuations(&branch_box, segment.facing)
                     {
@@ -947,6 +1111,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 openings: Vec::new(),
                 leg_variant: request.leg_variant,
                 turn: None,
+                ore: None,
             };
             push(&mut assembly, room, request.budget);
         }
@@ -1601,7 +1766,7 @@ mod tests {
         assert_eq!(assembly.count(PieceKind::Room), 1);
         assert_eq!(
             assembly.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 1, turns 1, intersections 0, intersections5 1, room 1)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 1, turns 1, intersections 0, intersections5 1, room 1, ore deposits 0, zombie rooms 0)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -1836,7 +2001,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1)"
+            "17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1, ore deposits 0, zombie rooms 0)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2169,6 +2334,8 @@ mod tests {
                 | PieceKind::Turn
                 | PieceKind::Intersection4
                 | PieceKind::Intersection5
+                | PieceKind::OreDeposit
+                | PieceKind::ZombieVillagerRoom
         )
     }
 
@@ -2347,7 +2514,13 @@ mod tests {
             for piece in &assembly.pieces {
                 if matches!(
                     piece.kind.name(),
-                    "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                    "branch"
+                        | "stairs"
+                        | "turn"
+                        | "intersection4"
+                        | "intersection5"
+                        | "ore_deposit"
+                        | "zombie_room"
                 ) {
                     run_total += 1;
                     assert!(
@@ -2373,7 +2546,13 @@ mod tests {
                 for next in &assembly.pieces[index + 1..] {
                     if !matches!(
                         next.kind.name(),
-                        "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                        "branch"
+                            | "stairs"
+                            | "turn"
+                            | "intersection4"
+                            | "intersection5"
+                            | "ore_deposit"
+                            | "zombie_room"
                     ) {
                         continue;
                     }
@@ -2427,7 +2606,13 @@ mod tests {
             for piece in &assembly.pieces {
                 if matches!(
                     piece.kind.name(),
-                    "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                    "branch"
+                        | "stairs"
+                        | "turn"
+                        | "intersection4"
+                        | "intersection5"
+                        | "ore_deposit"
+                        | "zombie_room"
                 ) {
                     run_total += 1;
                     assert!(
@@ -2458,7 +2643,13 @@ mod tests {
                 for next in &assembly.pieces[index + 1..] {
                     if !matches!(
                         next.kind.name(),
-                        "branch" | "stairs" | "turn" | "intersection4" | "intersection5"
+                        "branch"
+                            | "stairs"
+                            | "turn"
+                            | "intersection4"
+                            | "intersection5"
+                            | "ore_deposit"
+                            | "zombie_room"
                     ) {
                         continue;
                     }
@@ -2479,6 +2670,87 @@ mod tests {
         assert!(
             found > 0,
             "no seed in 0..2000 placed an intersection5 with four contiguous continuations at both bands"
+        );
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_a_run_ending_in_an_end_piece_contiguous_at_its_band_within_the_nine_total()
+     {
+        // Upstream's end-of-chain pieces (`BetterMineshaftGenerator.java:34-60`):
+        // once `chainLength > smallShaftPieceChainLength - 2`, the next small-tunnel
+        // segment is a zombie-villager room on the `zombieVillagerRoomSpawnRate`
+        // roll, else an ore deposit. That piece is the run's ninth and last
+        // segment (`OreDeposit.java:57-60` 5x5x4, `ZombieVillagerRoom.java:26-29`
+        // 7x5x7): it spawns no successor (`addChildren` is empty / ore-type only).
+        // A completed end piece therefore starts one block past its predecessor's
+        // far face at the predecessor's exit band (a stair's exit is +4), and no
+        // later segment is its successor. Neither kind exists yet, so this fails
+        // by construction before they are implemented.
+        let is_run = |piece: &PieceSpec| {
+            matches!(
+                piece.kind.name(),
+                "branch"
+                    | "stairs"
+                    | "turn"
+                    | "intersection4"
+                    | "intersection5"
+                    | "ore_deposit"
+                    | "zombie_room"
+            )
+        };
+        let mut ore_found = 0;
+        let mut zombie_found = 0;
+        let mut complete = 0;
+        for seed in 0..2000 {
+            let assembly = assemble_with(seed);
+            let mut run_total = 0;
+            for piece in &assembly.pieces {
+                if is_run(piece) {
+                    run_total += 1;
+                    assert!(
+                        run_total <= MAX_BRANCH_SEGMENTS,
+                        "seed {seed}: run exceeds the 9-segment bound: {}",
+                        assembly.summary()
+                    );
+                } else {
+                    run_total = 0;
+                }
+            }
+            let mut earlier: Vec<&PieceSpec> = Vec::new();
+            for (index, piece) in assembly.pieces.iter().enumerate() {
+                let name = piece.kind.name();
+                if !is_run(piece) {
+                    earlier.clear();
+                    continue;
+                }
+                if matches!(name, "ore_deposit" | "zombie_room") {
+                    let want = if name == "ore_deposit" {
+                        [5, 5, 4]
+                    } else {
+                        [7, 5, 7]
+                    };
+                    assert_eq!(piece.dims(), want, "seed {seed}: {name} dims");
+                    let has_predecessor = earlier.iter().any(|prev| is_successor_of(piece, prev));
+                    let has_successor = assembly.pieces[index + 1..]
+                        .iter()
+                        .filter(|next| is_run(next))
+                        .any(|next| is_successor_of(next, piece));
+                    if has_predecessor && !has_successor {
+                        complete += 1;
+                        if name == "ore_deposit" {
+                            ore_found += 1;
+                        } else {
+                            zombie_found += 1;
+                        }
+                    }
+                }
+                earlier.push(piece);
+            }
+        }
+        assert!(
+            complete > 0 && ore_found > 0 && zombie_found > 0,
+            "no seed in 0..2000 ended a run in an end piece contiguous at its band \
+             within the 9-total (complete {complete}, ore {ore_found}, zombie {zombie_found})"
         );
     }
 
@@ -2509,6 +2781,51 @@ mod tests {
             assert_eq!(TurnDirection::from_name(direction.name()), Some(direction));
         }
         assert_eq!(PieceKind::from_name("turn"), Some(PieceKind::Turn));
+    }
+
+    #[test]
+    fn the_ore_type_roll_uses_the_cumulative_config_thresholds() {
+        // `ConfigModule.Ores` defaults (cobble 50, coal 20, iron 9, redstone 7,
+        // gold 7, lapis 3, emerald 3, diamond 1) stacked in `OreType` order
+        // (`OreDeposit.java:26-33`): thresholds 50/70/79/86/93/96/99/100. A roll
+        // at a threshold falls to the next type.
+        for (roll, want) in [
+            (0, OreType::Cobble),
+            (49, OreType::Cobble),
+            (50, OreType::Coal),
+            (69, OreType::Coal),
+            (70, OreType::Iron),
+            (78, OreType::Iron),
+            (79, OreType::Redstone),
+            (85, OreType::Redstone),
+            (86, OreType::Gold),
+            (92, OreType::Gold),
+            (93, OreType::Lapis),
+            (95, OreType::Lapis),
+            (96, OreType::Emerald),
+            (98, OreType::Emerald),
+            (99, OreType::Diamond),
+            (100, OreType::Cobble),
+        ] {
+            assert_eq!(OreType::from_roll(roll), want, "roll {roll}");
+        }
+        for ore in OreType::ALL {
+            assert_eq!(OreType::from_value(ore.value()), Some(ore), "{ore:?}");
+        }
+        assert_eq!(OreType::from_value(8), None);
+        assert_eq!(OreType::from_value(-1), None);
+        assert_eq!(OreType::Cobble.block_id(), "minecraft:cobblestone");
+        assert_eq!(OreType::Diamond.block_id(), "minecraft:diamond_ore");
+        assert_eq!(PieceKind::OreDeposit.name(), "ore_deposit");
+        assert_eq!(PieceKind::ZombieVillagerRoom.name(), "zombie_room");
+        assert_eq!(
+            PieceKind::from_name("ore_deposit"),
+            Some(PieceKind::OreDeposit)
+        );
+        assert_eq!(
+            PieceKind::from_name("zombie_room"),
+            Some(PieceKind::ZombieVillagerRoom)
+        );
     }
 
     #[test]

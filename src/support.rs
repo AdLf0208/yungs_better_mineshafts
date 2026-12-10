@@ -112,12 +112,16 @@ static KEYS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, mod_ap
 /// Every block the port may place: the fixed set the piece writers name, plus every block id the
 /// thirteen carried structure configs name (all palettes, so a variant's own palette resolves).
 /// A test beside this table reads the carried files and fails if one names a block it lacks.
-pub const REQUESTED_BLOCKS: [&str; 76] = [
+pub const REQUESTED_BLOCKS: [&str; 95] = [
     "minecraft:acacia_fence",
     "minecraft:acacia_planks",
     "minecraft:acacia_slab",
     "minecraft:acacia_trapdoor",
     "minecraft:air",
+    "minecraft:anvil",
+    "minecraft:barrel",
+    "minecraft:black_bed",
+    "minecraft:blast_furnace",
     "minecraft:blue_ice",
     "minecraft:brown_mushroom_block",
     "minecraft:brown_terracotta",
@@ -125,26 +129,34 @@ pub const REQUESTED_BLOCKS: [&str; 76] = [
     "minecraft:chiseled_red_sandstone",
     "minecraft:chiseled_sandstone",
     "minecraft:chiseled_stone_bricks",
+    "minecraft:coal_ore",
     "minecraft:cobblestone",
     "minecraft:cobblestone_slab",
+    "minecraft:cobblestone_stairs",
     "minecraft:cobblestone_wall",
     "minecraft:cobweb",
-    "minecraft:crafting_table",
     "minecraft:cracked_stone_bricks",
+    "minecraft:crafting_table",
     "minecraft:cut_red_sandstone",
     "minecraft:cut_sandstone",
     "minecraft:dark_oak_fence",
     "minecraft:dark_oak_planks",
     "minecraft:dark_oak_slab",
     "minecraft:dark_oak_trapdoor",
+    "minecraft:diamond_ore",
+    "minecraft:emerald_ore",
+    "minecraft:gold_ore",
     "minecraft:gravel",
     "minecraft:iron_bars",
+    "minecraft:iron_door",
+    "minecraft:iron_ore",
     "minecraft:jungle_fence",
     "minecraft:jungle_planks",
     "minecraft:jungle_slab",
     "minecraft:jungle_trapdoor",
     "minecraft:ladder",
     "minecraft:lantern",
+    "minecraft:lapis_ore",
     "minecraft:moss_block",
     "minecraft:mossy_cobblestone",
     "minecraft:mossy_cobblestone_slab",
@@ -166,21 +178,28 @@ pub const REQUESTED_BLOCKS: [&str; 76] = [
     "minecraft:red_sandstone",
     "minecraft:red_sandstone_slab",
     "minecraft:red_sandstone_wall",
+    "minecraft:redstone_ore",
+    "minecraft:redstone_torch",
     "minecraft:sand",
     "minecraft:sandstone",
     "minecraft:sandstone_slab",
     "minecraft:sandstone_wall",
+    "minecraft:smithing_table",
     "minecraft:smooth_red_sandstone",
     "minecraft:smooth_sandstone",
     "minecraft:snow_block",
+    "minecraft:spawner",
     "minecraft:spruce_fence",
     "minecraft:spruce_leaves",
     "minecraft:spruce_planks",
     "minecraft:spruce_slab",
     "minecraft:spruce_trapdoor",
+    "minecraft:stone",
     "minecraft:stone_brick_slab",
     "minecraft:stone_brick_wall",
     "minecraft:stone_bricks",
+    "minecraft:stone_button",
+    "minecraft:stone_slab",
     "minecraft:stripped_acacia_log",
     "minecraft:stripped_dark_oak_log",
     "minecraft:stripped_jungle_log",
@@ -272,19 +291,28 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
             runtime::PieceKind::Turn => "turn",
             runtime::PieceKind::Intersection4 => "intersection",
             runtime::PieceKind::Intersection5 => "intersection5",
+            runtime::PieceKind::OreDeposit => "ore_deposit",
+            runtime::PieceKind::ZombieVillagerRoom => "zombie_room",
             _ => continue,
         };
         let min = piece.bounds.min;
         let max = piece.bounds.max;
         // A turn line also names the way it leaves, so a reader can find the
-        // post-turn segment's facing without re-deriving the turn table.
-        let suffix = match piece.turn {
-            Some(direction) => format!(
-                " turn {} exits {}",
-                direction.name(),
-                direction.exit_facing(piece.facing).name()
+        // post-turn segment's facing without re-deriving the turn table; an
+        // ore line names its type, so a reader knows which ore id to scan for.
+        let suffix = match piece.kind {
+            runtime::PieceKind::OreDeposit => format!(
+                " ore {}",
+                piece.ore.unwrap_or(runtime::OreType::Cobble).name()
             ),
-            None => String::new(),
+            _ => match piece.turn {
+                Some(direction) => format!(
+                    " turn {} exits {}",
+                    direction.name(),
+                    direction.exit_facing(piece.facing).name()
+                ),
+                None => String::new(),
+            },
         };
         lines.push(format!(
             "{}: {word} {index} box [{}, {}, {}]..[{}, {}, {}] facing {}{suffix}",
@@ -614,6 +642,7 @@ mod tests {
             openings: Vec::new(),
             leg_variant: LegVariant::Inner,
             turn: None,
+            ore: None,
         }];
         let lines = lines_for_start(&[0, 0], &inner);
         let corridor = lines
@@ -655,6 +684,7 @@ mod tests {
             openings: Vec::new(),
             leg_variant: LegVariant::Edge,
             turn: Some(runtime::TurnDirection::Left),
+            ore: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let turn = lines
@@ -690,6 +720,7 @@ mod tests {
             openings: Vec::new(),
             leg_variant: LegVariant::Edge,
             turn: None,
+            ore: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -725,6 +756,7 @@ mod tests {
             openings: Vec::new(),
             leg_variant: LegVariant::Edge,
             turn: None,
+            ore: None,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -743,6 +775,67 @@ mod tests {
         assert!(
             assembly.summary().contains("intersections 0"),
             "the two intersection kinds are counted separately: {}",
+            assembly.summary()
+        );
+    }
+
+    #[test]
+    fn the_readout_names_each_end_piece_and_the_ore_type() {
+        // The in-game leg parses these lines to find an end piece's box: an ore
+        // line names its type (the ore id to scan for), a zombie-room line
+        // names its box (the spawner at its centre).
+        let mut assembly = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        assembly.start = [3, -20, 3];
+        assembly.pieces = vec![
+            runtime::PieceSpec {
+                kind: runtime::PieceKind::OreDeposit,
+                bounds: runtime::Box3::new([3, -20, 3], [7, -16, 6]),
+                facing: runtime::Facing::South,
+                depth: 0,
+                openings: Vec::new(),
+                leg_variant: LegVariant::Edge,
+                turn: None,
+                ore: Some(runtime::OreType::Diamond),
+            },
+            runtime::PieceSpec {
+                kind: runtime::PieceKind::ZombieVillagerRoom,
+                bounds: runtime::Box3::new([3, -20, 7], [9, -16, 13]),
+                facing: runtime::Facing::South,
+                depth: 0,
+                openings: Vec::new(),
+                leg_variant: LegVariant::Edge,
+                turn: None,
+                ore: None,
+            },
+        ];
+        let lines = lines_for_start(&[0, 0], &assembly);
+        let ore = lines
+            .iter()
+            .find(|line| line.contains(": ore_deposit 0"))
+            .expect("the readout names the ore deposit");
+        assert!(
+            ore.contains("box [3, -20, 3]..[7, -16, 6] facing south ore diamond"),
+            "{ore}"
+        );
+        let zombie = lines
+            .iter()
+            .find(|line| line.contains(": zombie_room 1"))
+            .expect("the readout names the zombie room");
+        assert!(
+            zombie.contains("box [3, -20, 7]..[9, -16, 13] facing south"),
+            "{zombie}"
+        );
+        assert!(
+            assembly.summary().contains("ore deposits 1"),
+            "{}",
+            assembly.summary()
+        );
+        assert!(
+            assembly.summary().contains("zombie rooms 1"),
+            "{}",
             assembly.summary()
         );
     }

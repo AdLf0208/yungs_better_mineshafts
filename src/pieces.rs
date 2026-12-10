@@ -18,9 +18,10 @@
 //! | `Intersection4` | 7×9×7 | the layered crossing: a carved plus at two levels, walking sides, a dipping bottom rail run and a top side-to-side rail run |
 //! | `Intersection5` | 5×10×5 | the two-floor crossing: a carved lower floor and an upper floor five up, leg-randomizer pillars, a ladder between the floors, and a rail run on each level |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
+//! | `OreDeposit` | 5×5×4 | a solid cobblestone lump with its ore denser in the centre (the saved `OreType`) |
+//! | `ZombieVillagerRoom` | 7×5×7 | stone room: slab/stair ceiling layers, iron door, beds, a `zombie_villager` spawner block entity, loot barrel |
 //!
-//! What is deliberately absent is in `notes.md`: ore deposits,
-//! zombie-villager rooms, the terrain-driven surface tunnel, minecarts, chests/furnaces and the
+//! What is deliberately absent is in `notes.md`: the terrain-driven surface tunnel, minecarts, chests/furnaces and the
 //! biome-specific decorations (`addBiomeDecorations` needs a configured-feature registry and a
 //! biome, neither of which a `PieceContext` exposes).
 
@@ -32,8 +33,8 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    self, BlockRef, Box3, Facing, LegVariant, Opening, Palette, PieceKind, PieceSpec, Randomizer,
-    TurnDirection, Weighted,
+    self, BlockRef, Box3, Facing, LegVariant, Opening, OreType, Palette, PieceKind, PieceSpec,
+    Randomizer, TurnDirection, Weighted,
 };
 
 /// How far a leg reaches down before the port stops looking for ground.
@@ -103,6 +104,35 @@ pub struct Resolved {
     pub powered_ascending_rails: [BlockState; 4],
     /// The curved rails a turn's corner cell carries, in [`CURVED_SHAPES`] order.
     pub curved_rails: [BlockState; 4],
+    /// The eight ore-deposit blocks, in [`OreType::value`] order (cobblestone first).
+    pub ore_blocks: [BlockState; 8],
+    /// The zombie-villager room's fixed vanilla blocks (upstream names
+    /// `Blocks.*` directly there, never the palette).
+    pub stone: BlockState,
+    pub cobblestone: BlockState,
+    pub stone_bricks: BlockState,
+    pub fixed_stone_slab: BlockState,
+    pub stone_slab_top: BlockState,
+    pub cobblestone_slab: BlockState,
+    pub cobblestone_wall: BlockState,
+    pub spawner: BlockState,
+    pub redstone_torch: BlockState,
+    pub barrel_up: BlockState,
+    pub stone_button: BlockState,
+    pub anvil: BlockState,
+    pub smithing_table: BlockState,
+    pub blast_furnace: BlockState,
+    /// Top-half cobblestone stairs, in [`LADDER_FACINGS`] order.
+    pub cobble_stairs_top: [BlockState; 4],
+    /// Top-half inner-corner cobblestone stairs: shape (0 = inner_right,
+    /// 1 = inner_left) times four plus the facing index.
+    pub cobble_stairs_corners: [BlockState; 8],
+    /// Iron-door halves, in [`LADDER_FACINGS`] order.
+    pub iron_door_lower: [BlockState; 4],
+    pub iron_door_upper: [BlockState; 4],
+    /// Black-bed halves, in [`LADDER_FACINGS`] order.
+    pub black_bed_foot: [BlockState; 4],
+    pub black_bed_head: [BlockState; 4],
 }
 
 /// The four curved rail shapes, in the order `Resolved::curved_rails` holds them.
@@ -147,6 +177,36 @@ impl Resolved {
             .position(|candidate| *candidate == shape)
             .unwrap_or(0);
         self.curved_rails[index]
+    }
+
+    /// A top-half cobblestone stair facing `facing` (the zombie room's second layer).
+    pub fn cobble_stair_top(&self, facing: Facing) -> BlockState {
+        self.cobble_stairs_top[facing_index(facing)]
+    }
+
+    /// A top-half inner-corner cobblestone stair (`inner_right` when
+    /// `inner_right`, else `inner_left`).
+    pub fn cobble_stair_corner(&self, inner_right: bool, facing: Facing) -> BlockState {
+        let shape = usize::from(!inner_right);
+        self.cobble_stairs_corners[shape * 4 + facing_index(facing)]
+    }
+
+    /// An iron-door half facing `facing`.
+    pub fn iron_door(&self, facing: Facing, upper: bool) -> BlockState {
+        if upper {
+            self.iron_door_upper[facing_index(facing)]
+        } else {
+            self.iron_door_lower[facing_index(facing)]
+        }
+    }
+
+    /// A black-bed half facing `facing` (`head` for the head half).
+    pub fn black_bed(&self, facing: Facing, head: bool) -> BlockState {
+        if head {
+            self.black_bed_head[facing_index(facing)]
+        } else {
+            self.black_bed_foot[facing_index(facing)]
+        }
     }
 
     /// The flat rail along a run facing `facing`.
@@ -214,6 +274,48 @@ pub fn resolve(
             &[("shape", shape)],
         ))?);
     }
+    // The end pieces' fixed blocks: ore types in `OreType::value` order, then
+    // the zombie room's stairs/doors/beds in every facing they are placed with.
+    let mut ore_blocks = Vec::new();
+    for ore in OreType::ALL {
+        ore_blocks.push(state(&BlockRef::new(ore.block_id()))?);
+    }
+    let mut cobble_stairs_top = Vec::new();
+    let mut iron_door_lower = Vec::new();
+    let mut iron_door_upper = Vec::new();
+    let mut black_bed_foot = Vec::new();
+    let mut black_bed_head = Vec::new();
+    for facing in LADDER_FACINGS {
+        cobble_stairs_top.push(state(&BlockRef::with(
+            "minecraft:cobblestone_stairs",
+            &[("facing", facing.name()), ("half", "top")],
+        ))?);
+        iron_door_lower.push(state(&BlockRef::with(
+            "minecraft:iron_door",
+            &[("facing", facing.name()), ("half", "lower")],
+        ))?);
+        iron_door_upper.push(state(&BlockRef::with(
+            "minecraft:iron_door",
+            &[("facing", facing.name()), ("half", "upper")],
+        ))?);
+        black_bed_foot.push(state(&BlockRef::with(
+            "minecraft:black_bed",
+            &[("facing", facing.name()), ("part", "foot")],
+        ))?);
+        black_bed_head.push(state(&BlockRef::with(
+            "minecraft:black_bed",
+            &[("facing", facing.name()), ("part", "head")],
+        ))?);
+    }
+    let mut cobble_stairs_corners = Vec::new();
+    for shape in ["inner_right", "inner_left"] {
+        for facing in LADDER_FACINGS {
+            cobble_stairs_corners.push(state(&BlockRef::with(
+                "minecraft:cobblestone_stairs",
+                &[("facing", facing.name()), ("half", "top"), ("shape", shape)],
+            ))?);
+        }
+    }
     let [
         air,
         cobweb,
@@ -264,6 +366,45 @@ pub fn resolve(
         )?,
         curved_rails: <[BlockState; 4]>::try_from(curved_rails).map_err(|_| {
             StructureError("bettermineshafts: the curved rail table is the wrong length".into())
+        })?,
+        ore_blocks: <[BlockState; 8]>::try_from(ore_blocks).map_err(|_| {
+            StructureError("bettermineshafts: the ore block table is the wrong length".into())
+        })?,
+        stone: state(&BlockRef::new("minecraft:stone"))?,
+        cobblestone: state(&BlockRef::new("minecraft:cobblestone"))?,
+        stone_bricks: state(&BlockRef::new("minecraft:stone_bricks"))?,
+        fixed_stone_slab: state(&BlockRef::new("minecraft:stone_slab"))?,
+        stone_slab_top: state(&BlockRef::with("minecraft:stone_slab", &[("type", "top")]))?,
+        cobblestone_slab: state(&BlockRef::new("minecraft:cobblestone_slab"))?,
+        cobblestone_wall: state(&BlockRef::new("minecraft:cobblestone_wall"))?,
+        spawner: state(&BlockRef::new("minecraft:spawner"))?,
+        redstone_torch: state(&BlockRef::new("minecraft:redstone_torch"))?,
+        barrel_up: state(&BlockRef::with("minecraft:barrel", &[("facing", "up")]))?,
+        stone_button: state(&BlockRef::new("minecraft:stone_button"))?,
+        anvil: state(&BlockRef::new("minecraft:anvil"))?,
+        smithing_table: state(&BlockRef::new("minecraft:smithing_table"))?,
+        blast_furnace: state(&BlockRef::new("minecraft:blast_furnace"))?,
+        cobble_stairs_top: <[BlockState; 4]>::try_from(cobble_stairs_top).map_err(|_| {
+            StructureError("bettermineshafts: the stair table is the wrong length".into())
+        })?,
+        cobble_stairs_corners: <[BlockState; 8]>::try_from(cobble_stairs_corners).map_err(
+            |_| {
+                StructureError(
+                    "bettermineshafts: the corner stair table is the wrong length".into(),
+                )
+            },
+        )?,
+        iron_door_lower: <[BlockState; 4]>::try_from(iron_door_lower).map_err(|_| {
+            StructureError("bettermineshafts: the door table is the wrong length".into())
+        })?,
+        iron_door_upper: <[BlockState; 4]>::try_from(iron_door_upper).map_err(|_| {
+            StructureError("bettermineshafts: the door table is the wrong length".into())
+        })?,
+        black_bed_foot: <[BlockState; 4]>::try_from(black_bed_foot).map_err(|_| {
+            StructureError("bettermineshafts: the bed table is the wrong length".into())
+        })?,
+        black_bed_head: <[BlockState; 4]>::try_from(black_bed_head).map_err(|_| {
+            StructureError("bettermineshafts: the bed table is the wrong length".into())
         })?,
     })
 }
@@ -424,6 +565,82 @@ impl Piece {
             for x in from[0]..=to[0] {
                 for z in from[2]..=to[2] {
                     self.set(ctx, [x, y, z], state);
+                }
+            }
+        }
+    }
+
+    /// `chanceReplaceSolid`: on a `chance` roll, replace each solid cell.
+    fn chance_replace_solid(
+        &self,
+        ctx: &mut dyn PieceContext,
+        from: [i32; 3],
+        to: [i32; 3],
+        chance: f32,
+        state: BlockState,
+    ) {
+        for y in from[1]..=to[1] {
+            for x in from[0]..=to[0] {
+                for z in from[2]..=to[2] {
+                    let local = [x, y, z];
+                    if !self.visible(ctx, local) {
+                        continue;
+                    }
+                    if self.roll(ctx) < chance
+                        && self
+                            .get(ctx, local)
+                            .is_some_and(|current| ctx.solid_render(current))
+                    {
+                        self.set(ctx, local, state);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `chanceReplaceNonAir`: on a `chance` roll, replace each non-air cell.
+    fn chance_replace_non_air(
+        &self,
+        ctx: &mut dyn PieceContext,
+        from: [i32; 3],
+        to: [i32; 3],
+        chance: f32,
+        state: BlockState,
+    ) {
+        for y in from[1]..=to[1] {
+            for x in from[0]..=to[0] {
+                for z in from[2]..=to[2] {
+                    let local = [x, y, z];
+                    if !self.visible(ctx, local) {
+                        continue;
+                    }
+                    if self.roll(ctx) < chance
+                        && self
+                            .get(ctx, local)
+                            .is_some_and(|current| !ctx.is_air(current))
+                    {
+                        self.set(ctx, local, state);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `chanceFill`: on a `chance` roll, set each cell whatever it holds.
+    fn chance_fill(
+        &self,
+        ctx: &mut dyn PieceContext,
+        from: [i32; 3],
+        to: [i32; 3],
+        chance: f32,
+        state: BlockState,
+    ) {
+        for y in from[1]..=to[1] {
+            for x in from[0]..=to[0] {
+                for z in from[2]..=to[2] {
+                    if self.roll(ctx) < chance {
+                        self.set(ctx, [x, y, z], state);
+                    }
                 }
             }
         }
@@ -1096,6 +1313,189 @@ impl Piece {
         }
     }
 
+    /// `OreDeposit.postProcess` (`:112-123`): a solid 5×5×4 lump at the end of
+    /// the run — 90% cobblestone over solid cells, then its ore denser in the
+    /// centre (65% of the interior) than at the edges (15% everywhere). The
+    /// ore type is the piece's saved `ore` (cobble when absent).
+    fn write_ore_deposit(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::ORE_DEPOSIT_DIMS;
+        let (w, h, d) = (width - 1, height - 1, depth - 1);
+        let ore = self.blocks.ore_blocks[self.spec.ore.unwrap_or(OreType::Cobble).value() as usize];
+        self.chance_replace_solid(ctx, [0, 0, 0], [w, h, d], 0.9, self.blocks.cobblestone);
+        self.chance_replace_solid(ctx, [1, 1, 1], [w - 1, h - 1, d - 1], 0.65, ore);
+        self.chance_replace_solid(ctx, [0, 0, 0], [w, h, d], 0.15, ore);
+    }
+
+    /// `ZombieVillagerRoom.postProcess` (`:64-169`): a 7×5×7 stone room at the
+    /// end of the run — randomized stone walls, a slab course, an upside-down
+    /// cobblestone-stair layer, a slab ceiling with a top-slab centre, a
+    /// randomized stone floor, an iron door on the entry face, an iron-bar
+    /// window, two black beds, a mob spawner at the centre set to
+    /// `zombie_villager`, a loot barrel, and the corner furniture. Facings are
+    /// derived from the piece's own facing (the stair/turn defect class):
+    /// upstream writes local `SOUTH`/`NORTH`/… states whatever the piece's
+    /// orientation (`:96-104`, `:126`, `:133-136`).
+    fn write_zombie_room(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::ZOMBIE_ROOM_DIMS;
+        let (w, _h, d) = (width - 1, height - 1, depth - 1);
+        let facing = self.spec.facing;
+        let back = facing.opposite();
+        let local_right = facing_from_step(facing.right());
+        let local_left = local_right.opposite();
+        // Outermost walls (`:67-70`), then their cobble and stone-brick
+        // randomization (`:73-81`).
+        for (from, to) in [
+            ([1, 0, 0], [w - 1, 2, 0]),
+            ([0, 0, 1], [0, 2, d - 1]),
+            ([w, 0, 1], [w, 2, d - 1]),
+            ([1, 0, d], [w - 1, 2, d]),
+        ] {
+            self.fill(ctx, from, to, self.blocks.stone);
+            self.chance_replace_non_air(ctx, from, to, 0.4, self.blocks.cobblestone);
+            self.chance_replace_non_air(ctx, from, to, 0.1, self.blocks.stone_bricks);
+        }
+        // Slabs on top of the walls (`:84-92`), half re-laid in cobblestone.
+        for (from, to) in [
+            ([2, 3, 0], [w - 2, 3, 0]),
+            ([0, 3, 2], [0, 3, d - 2]),
+            ([w, 3, 2], [w, 3, d - 2]),
+            ([2, 3, d], [w - 2, 3, d]),
+        ] {
+            self.fill(ctx, from, to, self.blocks.fixed_stone_slab);
+            self.chance_fill(ctx, from, to, 0.5, self.blocks.cobblestone_slab);
+        }
+        // Second layer: upside-down cobblestone stairs (`:96-104`), facings
+        // rotated with the piece (local south = its facing, local east = its
+        // right-hand side).
+        self.fill(
+            ctx,
+            [2, 3, 1],
+            [w - 2, 3, 1],
+            self.blocks.cobble_stair_top(facing),
+        );
+        self.fill(
+            ctx,
+            [1, 3, 2],
+            [1, 3, d - 2],
+            self.blocks.cobble_stair_top(local_left),
+        );
+        self.fill(
+            ctx,
+            [2, 3, d - 1],
+            [w - 2, 3, d - 1],
+            self.blocks.cobble_stair_top(back),
+        );
+        self.fill(
+            ctx,
+            [w - 1, 3, 2],
+            [w - 1, 3, d - 2],
+            self.blocks.cobble_stair_top(local_right),
+        );
+        for (cell, inner_right, corner_facing) in [
+            ([1, 3, 1], true, facing),
+            ([1, 3, d - 1], false, back),
+            ([w - 1, 3, 1], false, facing),
+            ([w - 1, 3, d - 1], true, back),
+        ] {
+            self.set(
+                ctx,
+                cell,
+                self.blocks.cobble_stair_corner(inner_right, corner_facing),
+            );
+        }
+        // Third ceiling layer (`:107-112`): bottom slabs, half cobblestone,
+        // the centre opened and capped with a top slab.
+        self.fill(
+            ctx,
+            [2, 4, 2],
+            [w - 2, 4, d - 2],
+            self.blocks.fixed_stone_slab,
+        );
+        self.chance_fill(
+            ctx,
+            [2, 4, 2],
+            [w - 2, 4, d - 2],
+            0.5,
+            self.blocks.cobblestone_slab,
+        );
+        self.set(ctx, [3, 4, 3], self.blocks.air);
+        self.set(ctx, [3, 4, 3], self.blocks.stone_slab_top);
+        // Floor (`:115-118`), then the interior air (`:121-122`).
+        self.fill(ctx, [1, 0, 1], [w - 1, 0, d - 1], self.blocks.stone);
+        self.chance_fill(
+            ctx,
+            [1, 0, 1],
+            [w - 1, 0, d - 1],
+            0.4,
+            self.blocks.cobblestone,
+        );
+        self.chance_fill(
+            ctx,
+            [1, 0, 1],
+            [w - 1, 0, d - 1],
+            0.1,
+            self.blocks.stone_bricks,
+        );
+        self.carve(ctx, [1, 1, 1], [w - 1, 2, d - 1]);
+        self.carve(ctx, [2, 3, 2], [w - 2, 3, d - 2]);
+        // Door on the entry face (`:125-127`), facing back toward the tunnel.
+        self.carve(ctx, [3, 1, 0], [3, 2, 0]);
+        self.set(ctx, [3, 1, 0], self.blocks.iron_door(back, false));
+        self.set(ctx, [3, 2, 0], self.blocks.iron_door(back, true));
+        // Window (`:130`): iron bars in the far side wall.
+        self.fill(ctx, [w, 2, 2], [w, 2, d - 2], self.blocks.iron_bars);
+        // Beds (`:133-136`): foot toward the entry, head away from it.
+        for x in [1, w - 1] {
+            self.set(ctx, [x, 1, d - 2], self.blocks.black_bed(back, false));
+            self.set(ctx, [x, 1, d - 1], self.blocks.black_bed(back, true));
+        }
+        // Mob spawner at the centre (`:138-144`): the block, plus its block
+        // entity set to spawn zombie villagers. The payload is the pin's own
+        // dungeon-spawner shape (`id`, `SpawnData.entity`, empty potentials).
+        self.set(ctx, [3, 0, 3], self.blocks.spawner);
+        if self.visible(ctx, [3, 0, 3]) {
+            let mut entity = Compound::new();
+            entity.insert("id".into(), Tag::String("minecraft:zombie_villager".into()));
+            let mut spawn_data = Compound::new();
+            spawn_data.insert("entity".into(), Tag::Compound(entity));
+            let mut nbt = Compound::new();
+            nbt.insert("id".into(), Tag::String("minecraft:mob_spawner".into()));
+            nbt.insert("SpawnData".into(), Tag::Compound(spawn_data));
+            nbt.insert("SpawnPotentials".into(), Tag::List(Vec::new()));
+            ctx.block_entity(self.spec.local_to_world([3, 0, 3]), nbt);
+        }
+        // Corner wall with a redstone torch (`:147-148`).
+        self.set(ctx, [1, 1, 1], self.blocks.cobblestone_wall);
+        self.set(ctx, [1, 2, 1], self.blocks.redstone_torch);
+        // Loot barrel (`:151`, facing up), rolled from the mineshaft chest table.
+        self.set(ctx, [w - 1, 1, 1], self.blocks.barrel_up);
+        if self.visible(ctx, [w - 1, 1, 1]) {
+            let seed = ctx.random().next_long();
+            let mut nbt = Compound::new();
+            nbt.insert("id".into(), Tag::String("minecraft:barrel".into()));
+            nbt.insert(
+                "LootTable".into(),
+                Tag::String("minecraft:chests/abandoned_mineshaft".into()),
+            );
+            nbt.insert("LootTableSeed".into(), Tag::Long(seed));
+            ctx.block_entity(self.spec.local_to_world([w - 1, 1, 1]), nbt);
+        }
+        // Button inside the door (`:154`), anvil (`:157`), and the decoration
+        // block's three-way roll (`:160-165`).
+        self.set(ctx, [2, 2, 1], self.blocks.stone_button);
+        self.set(ctx, [w - 1, 1, 2], self.blocks.anvil);
+        let decoration = if self.roll(ctx) < 0.33 {
+            self.blocks.smithing_table
+        } else if self.roll(ctx) < 0.67 {
+            self.blocks.crafting_table
+        } else {
+            self.blocks.blast_furnace
+        };
+        self.set(ctx, [2, 1, d - 1], decoration);
+        // Cobwebs in the ceiling layer (`:168`).
+        self.chance_fill(ctx, [2, 3, 2], [w - 2, 3, d - 2], 0.3, self.blocks.cobweb);
+    }
+
     fn write_room(&self, ctx: &mut dyn PieceContext) {
         let [width, height, depth] = runtime::ROOM_DIMS;
         let (w, d) = (width - 1, depth - 1);
@@ -1159,6 +1559,16 @@ impl Piece {
     }
 }
 
+/// The facing whose step is `step` (the inverse of [`Facing::step`]).
+fn facing_from_step(step: [i32; 3]) -> Facing {
+    match step {
+        [1, 0, 0] => Facing::East,
+        [-1, 0, 0] => Facing::West,
+        [0, 0, 1] => Facing::South,
+        _ => Facing::North,
+    }
+}
+
 fn right_of(facing: Facing) -> Facing {
     match facing {
         Facing::South => Facing::West,
@@ -1182,6 +1592,8 @@ impl StructurePiece for Piece {
             PieceKind::Turn => self.write_turn(ctx),
             PieceKind::Intersection4 => self.write_intersection4(ctx),
             PieceKind::Intersection5 => self.write_intersection5(ctx),
+            PieceKind::OreDeposit => self.write_ore_deposit(ctx),
+            PieceKind::ZombieVillagerRoom => self.write_zombie_room(ctx),
             PieceKind::Room => self.write_room(ctx),
         }
         Ok(())
@@ -1195,6 +1607,12 @@ impl StructurePiece for Piece {
         // the turn kind existed has no `turn` field and still loads (as `None`).
         if let Some(direction) = self.spec.turn {
             tag.insert("turn".into(), Tag::String(direction.name().into()));
+        }
+        // Ore deposits only: upstream's `OreType` int field (`OreDeposit.java:79`).
+        // Additive: a tag saved before the ore kind existed has no `oreType` and
+        // still loads (as cobble, upstream's `getInt` default of 0).
+        if let Some(ore) = self.spec.ore {
+            tag.insert("oreType".into(), Tag::Int(ore.value()));
         }
         let openings: Vec<Tag> = self
             .spec
@@ -1326,6 +1744,29 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             ));
         }
     };
+    // The ore type is additive like the turn direction: upstream reads it with
+    // `compoundTag.getInt("OreType")` (`OreDeposit.java:68`), which is 0
+    // (COBBLE) when absent, so an ore-deposit tag without the field loads as
+    // cobble; a present-but-unknown value is a typed error, never a guess.
+    let ore = match root.get("oreType") {
+        None => {
+            if kind == PieceKind::OreDeposit {
+                Some(OreType::Cobble)
+            } else {
+                None
+            }
+        }
+        Some(Tag::Int(value)) => Some(OreType::from_value(*value).ok_or_else(|| {
+            StructureError(format!(
+                "bettermineshafts: a saved piece names ore type {value}"
+            ))
+        })?),
+        Some(_) => {
+            return Err(StructureError(
+                "bettermineshafts: a saved oreType is not an int".into(),
+            ));
+        }
+    };
     let palette = root
         .get("palette")
         .ok_or_else(|| StructureError("bettermineshafts: a saved piece has no palette".into()))
@@ -1341,6 +1782,7 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             // the column the config chose.
             leg_variant: palette.leg_variant,
             turn,
+            ore,
         },
         palette,
     ))
@@ -1731,6 +2173,52 @@ mod tests {
         assert_eq!(spec.facing, Facing::North);
         assert_eq!(spec.bounds.span(), runtime::INTERSECTION5_DIMS);
         assert_eq!(spec.turn, None);
+    }
+
+    #[test]
+    fn a_saved_ore_deposit_without_ore_type_loads_as_cobble() {
+        // Upstream's `OreDeposit` saves an `OreType` int (`OreDeposit.java:79`)
+        // and reads it with `compoundTag.getInt("OreType")` (`:68`), which is 0
+        // (COBBLE) when the field is absent. The port's additive field must
+        // therefore load a tag without it as the cobble default, never refuse.
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("ore_deposit".into()));
+        tag.insert("facing".into(), Tag::String("south".into()));
+        tag.insert("depth".into(), Tag::Int(1));
+        tag.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 14, -16, 33]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the ore deposit piece decodes");
+        assert_eq!(spec.kind.name(), "ore_deposit");
+        assert_eq!(spec.bounds.span(), [5, 5, 4]);
+        assert_eq!(
+            spec.ore,
+            Some(OreType::Cobble),
+            "a missing OreType loads as cobble (upstream getInt default 0)"
+        );
+
+        // A saved ore type reads back by value, and an unknown one refuses.
+        tag.insert("oreType".into(), Tag::Int(7));
+        let (spec, _) = piece_from_tag(&tag).expect("the diamond deposit decodes");
+        assert_eq!(spec.ore, Some(OreType::Diamond));
+        tag.insert("oreType".into(), Tag::Int(99));
+        assert!(
+            piece_from_tag(&tag).is_err(),
+            "an unknown ore type must refuse"
+        );
+        tag.insert("oreType".into(), Tag::String("diamond".into()));
+        assert!(
+            piece_from_tag(&tag).is_err(),
+            "a non-int oreType must refuse"
+        );
+
+        // A pre-ore-kind tag (a branch, no oreType) still loads with no ore.
+        let mut old = Compound::new();
+        old.insert("kind".into(), Tag::String("branch".into()));
+        old.insert("facing".into(), Tag::String("south".into()));
+        old.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 14, -16, 37]));
+        old.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&old).expect("an old save still loads");
+        assert_eq!(spec.ore, None);
     }
 
     #[test]

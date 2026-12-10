@@ -1753,3 +1753,246 @@ red-capable.
 After that: the side-room dungeon, the terrain-driven surface tunnel and
 minecarts/chests/furnaces (`block_entity`/`entity` payloads); the biome
 decorations stay `blocked(no-biome-or-feature-placement)`.
+
+## Slice 12 — end-of-chain pieces: ore deposit + zombie-villager room (0.2.9), 2026-12-10
+
+**Taken from slice 11's `## Next slice` above** (quoted there): *"Ore deposits
+and the zombie-villager room — upstream's end-of-chain pieces
+(`BetterMineshaftGenerator.java:34-60`: once `chainLength > 9 - 2`, a zombie
+room on the `zombieVillagerRoomSpawnRate` roll, else an ore deposit;
+`OreDeposit.java` 5×5×4, `ZombieVillagerRoom.java` 7×5×7)"*.
+
+**Version correction (brief → artefact):** the brief named package 0.2.7 →
+0.2.8, but the tree already carries slice 11 at **0.2.8** (`horizon-mod.toml`,
+`Cargo.toml`, `bettermineshafts.hmod` 86,270 B at slice 11). This slice is
+therefore **0.2.8 → 0.2.9** at the unchanged pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`),
+`content`/`deep`, LGPL-3.0-only rank 1. No publishing (the orchestrator
+appends to the open request for this id).
+
+### Upstream (cited, shallow clone `YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83`, deleted after citing)
+
+- `BetterMineshaftGenerator.java:29-60` — one `nextInt(100)` roll per segment;
+  once `chainLength > smallShaftPieceChainLength - 2` (i.e. the ninth
+  segment), `rand < zombieVillagerRoomSpawnRate` places a zombie-villager
+  room (offset one wider than the tunnel), else — ores enabled — an ore
+  deposit; either piece then returns with no further piece. A null box (a
+  collision) returns null with no fallback to the other kind.
+- `ConfigModule.java:11-19,35-36` — defaults used: ores enabled, weights
+  cobble 50 / coal 20 / iron 9 / redstone 7 / gold 7 / lapis 3 / emerald 3 /
+  diamond 1; `zombieVillagerRoomSpawnRate = 2`; `smallShaftPieceChainLength = 9`.
+- `OreDeposit.java:25-33` — `OreType` enum (value, block, cumulative
+  threshold): COBBLE 0 cobblestone (50), COAL 1 coal_ore (70), IRON 2
+  iron_ore (79), REDSTONE 3 redstone_ore (86), GOLD 4 gold_ore (93), LAPIS 5
+  lapis_ore (96), EMERALD 6 emerald_ore (99), DIAMOND 7 diamond_ore (100).
+  `:57-60` dims 5×5×4. `:66-69` loads `OreType.valueOf(compoundTag.getInt("OreType"))`;
+  `:77-80` saves the int. `:94-110` `addChildren` draws `nextInt(100)` and
+  picks the first type whose threshold is above it, defaulting to COBBLE.
+  `:112-123` `postProcess`: `chanceReplaceSolid` 0.9 cobblestone over the
+  whole box, 0.65 ore over the interior, 0.15 ore over the whole box.
+- `ZombieVillagerRoom.java:26-33` — 7×5×7. `:64-169` `postProcess`: stone
+  outer walls (`:67-70`) randomized 0.4 cobblestone / 0.1 stone bricks
+  (`:73-81`), stone slabs + 0.5 cobblestone slabs (`:84-92`), upside-down
+  cobblestone-stair layer with inner-corner stairs (`:96-104`), slab ceiling
+  with a top-slab centre (`:107-112`), stone floor randomized 0.4/0.1
+  (`:115-118`), interior air (`:121-122`), iron door (`:125-127`), iron-bar
+  window (`:130`), two black beds (`:133-136`), **spawner at local [3,0,3]
+  set to `ZOMBIE_VILLAGER`** (`:138-144`), cobblestone wall + redstone torch
+  (`:147-148`), loot barrel (`:151`, `addBarrel`: facing up, loot seed from
+  `nextLong`), stone button (`:154`), anvil (`:157`), decoration roll
+  smithing/crafting/blast furnace (`:160-165`), cobwebs 0.3 (`:168`).
+  `addChildren` is empty (`:61-62`).
+
+### Port worklist before (cited)
+
+`src/runtime.rs::assemble` (slice 10/11 worklist): a pending segment at
+`chain >= 8` drew the same roll but could only become a branch/stair/turn/
+intersection piece — the ninth segment was a ninth tunnel piece. The roll
+order (intersection4 `>=90`, stairs `>=80`, turn `>=70`, intersection5 `>=60`)
+and the reserved accounting (`run_segments + reserved` never
+exceeds 9; intersections reserve their continuations) are unchanged.
+
+### What it adds
+
+- **`runtime::OreType`** — the eight types with upstream's values, block ids
+  and cumulative thresholds; `from_roll` picks the first threshold above the
+  roll, else cobble. Test: `the_ore_type_roll_uses_the_cumulative_config_thresholds`
+  pins every threshold boundary (49/50, 69/70, … 99) and the value round-trip.
+- **Chain rule** (`runtime::assemble`): at `chain > 9 - 2` the segment's roll
+  decides — `< 2` a `ZombieVillagerRoom` (7×5×7, centred by `piece_box`, which
+  is upstream's one-wider offset), else an `OreDeposit` (5×5×4). An ore
+  deposit draws its type **after** a successful placement, mirroring
+  `addChildren` (a colliding box draws nothing). End pieces enqueue no
+  successor. Stairs now also stop at the end guard (`>= 80` at chain ≥ 8 was
+  the one roll the old guards did not already exclude there).
+- **Writers** (`pieces::write_ore_deposit`, `pieces::write_zombie_room`):
+  the upstream passes above via `chance_replace_solid` /
+  `chance_replace_non_air` / `chance_fill`. The zombie room's spawner writes
+  a block-entity payload with the pin's own dungeon-spawner shape
+  (`id = minecraft:mob_spawner`, `SpawnData.entity.id =
+  minecraft:zombie_villager`, empty `SpawnPotentials` —
+  `crates/horizon-world/src/worldgen/cave.rs:255-265` at the pin), and its
+  barrel a `{id: minecraft:barrel, LootTable:
+  minecraft:chests/abandoned_mineshaft, LootTableSeed}` payload (upstream
+  `addBarrel:112-123`).
+- **Readout**: `ore_deposit {i} box […]..[…] facing {f} ore {type}` and
+  `zombie_room {i} box […]..[…] facing {f}` lines; the summary gains
+  `ore deposits N, zombie rooms N` after `room N`.
+
+### Saved tag — additive `OreType`, backward-readable (proved)
+
+`PieceSpec.ore: Option<OreType>`; only ore deposits write `oreType`
+(`Tag::Int`, upstream's int field). Loading mirrors upstream exactly:
+`getInt` returns 0 when absent, so an ore-deposit tag **without** the field
+loads as `Some(Cobble)`; a non-ore tag without it loads as `None`; a
+present-but-unknown value (99, or a non-int) is a typed `StructureError`,
+never a default. Test:
+`a_saved_ore_deposit_without_ore_type_loads_as_cobble` (missing → cobble,
+saved 7 → diamond, 99/non-int refuse, old branch tag → `None`). The converse
+direction is the closed kind set: an old binary meeting an `ore_deposit`
+tag refuses it as an unknown kind. **No migration is needed** — every
+pre-0.2.9 tag loads unchanged. Zombie-room pieces save no new fields.
+
+### Upstream defect fixed (adopted)
+
+**The zombie room's stairs, door and beds were shaped for one orientation.**
+The stair layer hard-codes `SOUTH`/`WEST`/`NORTH`/`EAST` facings and corner
+shapes, the door `NORTH`, and the beds `NORTH` (`ZombieVillagerRoom.java:96-104`,
+`:126`, `:133-136`) whatever the piece's facing — the same defect class as
+the slice-3 stair, slice-9 turn and slice-10/11 intersection rails. The port
+rotates them with the piece: local south is the piece's facing, local east
+its right-hand side (`pieces::write_zombie_room`). Worth an upstream report?
+Yes, same shape; not filed (campaign rule).
+
+**Deviations recorded:** the config file is still not carried (the standing
+gap), so the port uses upstream's defaults — ores enabled, zombie rate 2,
+the weight table above; `piece_box` centres the 7-wide room on the tunnel
+centreline instead of upstream's explicit one-block offset (the same wider
+box). The barrel's loot payload is written but opening it is not asserted
+in game (the leg asserts the spawner, below); `ctl block` reads a block id,
+not a block entity's `SpawnData`, so the zombie-villager entity id is
+proved by the payload's pin-verbatim shape, not by a readback.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/ore-red.log`, remote runner, exit 101):
+`a_seed_sweep_finds_a_run_ending_in_an_end_piece_contiguous_at_its_band_within_the_nine_total`
+— seeds 0..2000 demanding a run whose last segment is an ore deposit or
+zombie room (5×5×4 / 7×5×7), contiguous with a predecessor at its exit band,
+with no successor, every run total ≤ 9, and both kinds present:
+*"no seed in 0..2000 ended a run in an end piece … (complete 0, ore 0,
+zombie 0)"*; plus
+`a_saved_ore_deposit_without_ore_type_loads_as_cobble`
+(*"a saved piece has no kind"*). Green: **50 passed, 0 failed** (four new
+tests: the sweep, the threshold table, the saved-tag test, the end-piece
+readout line). The older run tests were generalised (`is_run_piece` and the
+intersection sweeps' kind lists include the end kinds). Pinned summaries
+gained the two new count fields with unchanged totals (seed 320 and the
+probe draw no end piece: `… room 1, ore deposits 0, zombie rooms 0`).
+
+### Verification (this job, 2026-12-10; `BUILD_LOCAL` unset except the scoped `cargo fmt` step, whose remote run does not pull source edits back)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **50 passed, 0 failed** (red in `ore-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **94,307 B**, SHA-256 `03763ba594356a622304042baed16dde8283a0fce45c5b253b970692f0d8f6d1`, **42 entries**, version **0.2.9** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (94,307 B, runtime byte-identical) |
+| ladder log | `evidence/bettermineshafts/ore-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–M) | **PASS + `E2E EXIT:0`** (`e2e-ore-default.log`): leg M found **26 ore deposits and 1 zombie room**; the diamond deposit at chunk 62,61, box `[978,-31,1045]..[982,-27,1048]` facing south, scanned `minecraft:diamond_ore=26 cobblestone=62` and read back `ctl block 981 -31 1048 -> minecraft:diamond_ore`; the zombie room at chunk 65,58, box `[985,-2,918]..[991,2,924]` facing west, scanned `spawner=1 stone=52 black_bed=4 barrel=1` and read back `ctl block 988 -2 921 -> minecraft:spawner` |
+| e2e `SELFTEST=9` | **FAIL + `E2E EXIT:1`** (`e2e-ore-selftest9.log`): demanded 100000 of either end piece; both sweeps found **41 ore deposits and 1 zombie room** — `FAIL: no placed start showed a 100000 ore deposit ending a run (found 41 ore deposits, 1 zombie rooms)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-ore-control.log`): id refused, ladder/rail/planks/ice/fence/iron-bars/crafting-table all 0 in the site column |
+| prior legs | A–L green in the same default run (probe readout with the new summary fields, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner, intersection4 crossing, intersection5 ladder all re-asserted) |
+
+Leg M verbatim (default run, after the two widenings):
+
+```
+== M: a placed start's branch run ends in an ore deposit and a zombie-villager room ==
+  end pieces ore=9 zombie=0 (need >= 1 each); widening the sweep
+  chunk 65,58: bettermineshafts: last start chunk 65,58 at [1043, -10, 931] -> 12 pieces (entrance 1, corridor 2, branch 4, stairs 2, turns 2, intersections 0, intersections5 0, room 0, ore deposits 0, zombie rooms 1)
+  end pieces at chunk 65,58: ore_deposits=26 zombie_rooms=1
+  end pieces: ore_deposits=26 (need >= 1), zombie_rooms=1 (need >= 1), SELFTEST=0
+  ore deposit box [978,-31,1045]..[982,-27,1048] facing south ore diamond at chunk 62,61: minecraft:diamond_ore=26 cobblestone=62
+ctl block 981 -31 1048 -> minecraft:diamond_ore (the ore deposit's diamond ore at chunk 62,61)
+  zombie room box [985,-2,918]..[991,2,924] facing west at chunk 65,58: spawner=1 stone=52 black_bed=4 barrel=1
+ctl block 988 -2 921 -> minecraft:spawner (the zombie room's spawner at chunk 65,58)
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+**Harness defect fixed while gating:** the first default run's leg M
+found both kinds (ore 26, zombie 1) and then failed on
+`unknown ore type in readout: ` (empty) — the candidate strings stored
+space-separated box coordinates but the scan loop split them on `|`.
+Fixed by storing pipe-separated fields; the parser plus the loop's field
+split were then verified offline against a synthetic readout
+(`ORE_PARSED … type=diamond`, `ZOMBIE_PARSED …`) before the rerun. The
+failing first capture is the same log path's predecessor (overwritten by
+the green rerun, as in slices 9–11).
+
+No screenshot was taken this slice: the claim is about parsed piece boxes
+and scanned block counts, and the parsed `ctl blocks` numbers are the
+evidence (stated per the vision ruling). Leg M's parser was verified
+offline against a synthetic readout (ORE=1, ZOMBIE=1, candidates intact)
+before the game runs.
+
+### Changelog — 0.2.9
+
+- **New:** the end-of-chain pieces — a 5×5×4 ore deposit (cobble lump, ore
+  denser in the centre; its `OreType` drawn from the config weights after
+  placement) and a 7×5×7 zombie-villager room (stone/slab/stair layers,
+  iron door, beds, a `zombie_villager` spawner block entity and a loot
+  barrel), placed when a branch run's ninth segment is spent (zombie room
+  on the 2% roll, else the ore deposit), spawning no successor.
+- **New:** `/bettermineshafts last` prints an `ore_deposit … ore {type}` and
+  a `zombie_room …` line per end piece; the summary counts both. The saved
+  `oreType` int is additive (a missing field loads as cobble).
+- **Known gaps** unchanged apart from the end pieces: the side-room dungeon,
+  surface tunnel, biome decorations; minecarts/chests/furnaces (the zombie
+  room's barrel loot payload is written but not asserted in game); vanilla
+  mineshafts still generate. All ten small-tunnel piece kinds are now built;
+  the side-room dungeon is the last piece class left.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **ore deposits (`OreDeposit`)** | tested — unit seed sweep (run ends in a 5×5×4 deposit contiguous at its band within the 9-total; red before the kind existed), threshold table, saved-tag cobble default; leg M: deposit box parsed from `/bettermineshafts last`, scanned with `ctl blocks` for its ore, one ore cell read back with `ctl block`; `SELFTEST=9` counterfactual FAIL |
+| **zombie-villager room (`ZombieVillagerRoom`)** | tested — unit seed sweep (7×5×7, same rule); leg M: room box parsed, scanned for `minecraft:spawner`, spawner cell read back with `ctl block` (the `zombie_villager` entity id rides the block-entity payload, pin-verbatim shape — not directly readable through `ctl block`); `SELFTEST=9` counterfactual FAIL |
+| side-room dungeon | not ported — the last piece class (next slice) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces | not ported — needs entity payloads (the barrel shape now exists in the zombie writer) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+**The side-room dungeon** (`SideRoomDungeon.java` 9×4×9, `:26-29`): when a
+workstation room draws the `workstationDungeonSpawnRate` roll (0.25,
+`ConfigModule.java:28`), `SideRoom.addChildren:73-96` spawns a dungeon piece
+four blocks below the room (`minY - 4`), through
+`generateAndAddSideRoomDungeonPiece` (`BetterMineshaftGenerator.java:122-134`)
+— the last piece class the jar ships. It fits `content`/`deep`: a
+`PieceKind::SideRoomDungeon` + writer in `src/pieces.rs` (its spawner block
+entity can reuse slice 12's payload shape), assembled from the room's own
+placement in `runtime::assemble` with no new saved fields, and a
+`dungeon` readout line beside the room's count.
+
+The fail-capable assertions: (unit) a seed sweep finds a workstation room
+with a dungeon piece contiguous below it (one block under the room's floor
+band, as `addChildren` places it) and the room still exits into its corridor;
+(in game) place `bettermineshafts:mineshaft_oak` across the forceloaded
+chunks, parse the dungeon's box from `/bettermineshafts last`, scan it with
+`ctl blocks` for its spawner/floor blocks and read one cell back at its own
+coordinate. `SELFTEST=10` demanding an impossible dungeon count keeps the
+leg red-capable.
+
+After that: the terrain-driven surface tunnel and minecarts
+(`block_entity`/`entity` payloads — the chest-minecart shape is the pin's
+own mineshaft's); the biome decorations stay
+`blocked(no-biome-or-feature-placement)`.
