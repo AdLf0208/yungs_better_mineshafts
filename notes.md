@@ -1111,3 +1111,114 @@ sharing a base height band. `SELFTEST=5` demanding an impossible count keeps the
 After that: turns (`SmallTunnelTurn`, needs `TurnDirection` in the saved tag), layered
 intersections 4/5, ore deposits and the zombie-villager room with their entities; the biome
 decorations stay `blocked(no-biome-or-feature-placement)`.
+
+## Slice 8 — upstream's 9-segment branch bound (0.2.5), 2026-12-10
+
+**Taken from slice 7's `## Next slice` above** (quoted there): *"upstream allows 9 and turns — the
+port keeps its 3-segment bound"*, needing `MAX_PIECES` raised. Version **0.2.4 → 0.2.5** at the
+unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`), `content`/`deep`,
+LGPL-3.0-only rank 1.
+
+### The two governors (cited, measured before the fix)
+
+- **Upstream:** `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`, shallow clone of
+  `YUNGs-Better-Mineshafts@1.21.1` at `255d1367fb3260ad44e150701a951c08be6f8c83`, deleted after).
+  `generateAndAddSmallTunnelPiece` places an end-of-chain piece (ore deposit or zombie-villager
+  room) once `chainLength > 9 - 2` (`BetterMineshaftGenerator.java:35`), so a chain is eight
+  tunnel/stair/turn/intersection pieces plus the end piece — nine segments. Stairs require
+  `chainLength < 9 - 2` (`:71`) so a stair is never the last regular piece.
+- **Port (before):** `SMALL_SHAFT_PIECE_CHAIN_LENGTH = 9` already existed (`src/runtime.rs:41`)
+  but governed nothing; the loop read `MAX_BRANCH_SEGMENTS = 3` (`:65`), which is what truncated
+  every run. `MAX_PIECES = 32` (`:63`) was the second governor: the worst legitimate assembly at
+  the upstream bound is 1 entrance + 4 corridors + 4×9 branch pieces + 4 rooms = **45**, so 32
+  could also truncate a start upstream generates.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/branch-red.log`, remote runner, exit 101):
+`a_seed_sweep_finds_a_contiguous_branch_run_at_the_upstream_bound` sweeps seeds 0..200 over
+`assemble` and demands one contiguous branch/stair run of ≥ 7 segments (adjacent along the facing
+axis; only a stair moves it, +4): *"no seed in 0..200 found a contiguous branch run of >= 7
+segments (best 3 at seed 4, cap 3)"* — the 3-cap failing by construction. Green after the fix:
+**36 passed, 0 failed** (`branch-ladder.log`).
+
+### What changed
+
+- **`MAX_BRANCH_SEGMENTS = SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize` (= 9)** — the port's governor
+  is now upstream's constant, not an independent 3. **`MAX_PIECES = 1 + 4 + 4 * 9 + 4` (= 45)**,
+  the worst legitimate assembly, so the budget never truncates a generable start.
+- **`/bettermineshafts last` prints every branch box** beside the stair boxes, in assembly order
+  (`src/support.rs::lines_for_start`): `branch {index} box […]..[…] facing …`. A run now reads
+  top-to-bottom in the readout, which is what leg I parses.
+- **Pinned summaries moved** because longer runs consume more draws: probe seed 1274 is now
+  `15 pieces (entrance 1, corridor 3, branch 5, stairs 4, room 2)` and seed 320 is
+  `15 pieces (entrance 1, corridor 4, branch 8, stairs 1, room 1)`; both tests re-pinned to the
+  measured values. No other generation rule changed.
+
+**Deviation recorded:** upstream's nine are eight regular pieces plus the end-of-chain piece
+(ore deposit / zombie-villager room), and turns/intersections may sit mid-chain. The port has
+none of those kinds yet, so its nine segments are all branch/stair pieces and the run never
+turns. The bound is upstream's; the composition is still the port's simplification (see Gaps).
+
+### Verification (this job, 2026-12-10; `BUILD_LOCAL` unset, compiles remote-forwarded)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **36 passed, 0 failed** (one new test; red in `branch-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **75,201 B**, SHA-256 `587f7d0145ac67061b45dd7a2afc0df717539f1f6ed05cd57f2c850742abdbb8`, **42 entries**, version **0.2.5** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| ladder log | `evidence/bettermineshafts/branch-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–I) | **PASS + `E2E EXIT:0`** (`e2e-branch-default.log`): leg I found **8 contiguous branch segments at one band y=−39** at chunk 61,67 (`14 pieces … branch 8, stairs 1`), scanned its union box `[1040,-39,1010]..[1044,-31,1070]` — `oak_planks=623 rail=26 powered_rail=1` — and read back `minecraft:rail[shape=north_south]` at 1042 −38 1015 |
+| e2e `SELFTEST=5` | **FAIL + `E2E EXIT:1`** (`e2e-branch-selftest5.log`): demanded 100000 segments; best over chunks 57..71 was **9 at one band** (chunk 64,67, y=−38) — `FAIL: no placed start showed a 100000-segment branch run … (best 9)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-branch-control.log`): id refused, ladder/rail/planks/ice/fence all 0 |
+| prior legs | A–H green in the same default run (probe readout, ice palette, stair rail, room bricks/decorations, hanging beam all re-asserted) |
+
+No screenshot was taken this slice: the claim is about piece boxes and scanned counts, and the
+parsed `ctl blocks` numbers are the evidence (stated per the vision ruling — no rendered output
+is claimed).
+
+### Changelog — 0.2.5
+
+- **New:** upstream's 9-segment branch bound — branch runs now chain up to
+  `smallShaftPieceChainLength = 9` segments (`MAX_BRANCH_SEGMENTS` derives from it;
+  `MAX_PIECES` raised 32 → 45 so the budget cannot truncate a generable start).
+- **New:** `/bettermineshafts last` prints every branch piece's box in chain order.
+- **Known gaps** unchanged: turns (mid-chain direction changes), layered intersections 4/5, ore
+  deposits and zombie-villager rooms (upstream's end-of-chain pieces), surface tunnel, biome
+  decorations; minecarts/chests/furnaces; vanilla mineshafts still generate.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **branch chain length (9-segment bound)** | tested — unit seed sweep (≥7 contiguous, red at cap 3); leg I: 8-segment same-band run parsed from `/bettermineshafts last` and scanned with `ctl blocks`, `SELFTEST=5` counterfactual FAIL (best 9 seen) |
+| turns, layered intersections 4/5, ore deposits, zombie-villager room | not ported — still the next families (they are also upstream's chain-end pieces) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| minecarts, chests, furnaces, barrels | not ported — needs `block_entity`/`entity` payloads |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+**Turns mid-chain** (`SmallTunnelTurn`, `BetterMineshaftGenerator.java:79-86`: `rand >= 70 &&
+chainLength > 2` places a turn that changes the run's direction — with the 9-segment bound now in
+place, a turn is the remaining piece that makes a long run a *path* instead of a straight line).
+It fits the `content`/`deep` tier: one new `PieceKind` + writer in `src/pieces.rs`, a
+`TurnDirection`-style field in the saved tag (the loader's clamped-span checks cover new fields
+the way they cover `depth`/`openings`), and a `turn` readout line in `/bettermineshafts last`
+beside the branch/stair lines. No new API.
+
+The fail-capable assertions: (unit) a seed sweep finds a branch run containing a turn whose
+following segment continues along the *new* facing, contiguous and at the same band (only stairs
+move height); (in game) place `bettermineshafts:mineshaft_oak` across the forceloaded chunks,
+parse the turn's box from `/bettermineshafts last <chunk>`, scan it with `ctl blocks` for the
+turn piece's floor/rail blocks and read one cell back at its own coordinate. `SELFTEST=6`
+demanding an impossible turn count keeps the leg red-capable.
+
+After that: layered intersections 4/5, ore deposits and the zombie-villager room (upstream's
+chain-end pieces at `chainLength > 9 - 2`) with their entities; the biome decorations stay
+`blocked(no-biome-or-feature-placement)`.

@@ -250,8 +250,8 @@ pub fn last_lines(chunk: Option<[i32; 2]>) -> Vec<String> {
     lines_for_start(chunk, assembly)
 }
 
-/// One start's readout lines: the summary, every stair's box and every corridor's leg line. Pure,
-/// so the shapes the game leg parses are pinned by a unit test.
+/// One start's readout lines: the summary, every branch/stair box in chain order and every
+/// corridor's leg line. Pure, so the shapes the game leg parses are pinned by a unit test.
 fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String> {
     let mut lines = vec![format!(
         "{}: last start chunk {},{} at [{}, {}, {}] -> {}",
@@ -263,14 +263,18 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
         assembly.start[2],
         assembly.summary(),
     )];
+    // Every branch-corridor piece, in assembly order beside the stairs it is chained with:
+    // a run reads top to bottom, each box starting where the previous segment ended.
     for (index, piece) in assembly.pieces.iter().enumerate() {
-        if piece.kind != runtime::PieceKind::Stairs {
-            continue;
-        }
+        let word = match piece.kind {
+            runtime::PieceKind::Stairs => "stair",
+            runtime::PieceKind::Branch => "branch",
+            _ => continue,
+        };
         let min = piece.bounds.min;
         let max = piece.bounds.max;
         lines.push(format!(
-            "{}: stair {index} box [{}, {}, {}]..[{}, {}, {}] facing {}",
+            "{}: {word} {index} box [{}, {}, {}]..[{}, {}, {}] facing {}",
             runtime::MOD_ID,
             min[0],
             min[1],

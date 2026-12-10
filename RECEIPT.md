@@ -1,11 +1,11 @@
-# Package receipt — bettermineshafts 0.2.4
+# Package receipt — bettermineshafts 0.2.5
 
 | field | value |
 |---|---|
-| version | `0.2.4` |
+| version | `0.2.5` |
 | file | `bettermineshafts.hmod` |
-| bytes | 74,355 |
-| sha256 | `94805d808d3a7447605f6cfb30555c7b9c7a962a98b176c1b49b8f90332ef8b9` |
+| bytes | 75,201 |
+| sha256 | `587f7d0145ac67061b45dd7a2afc0df717539f1f6ed05cd57f2c850742abdbb8` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

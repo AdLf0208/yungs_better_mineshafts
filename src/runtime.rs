@@ -59,10 +59,18 @@ pub const SHAFT_DIMS: [i32; 3] = [5, 5, 5];
 pub const MAX_CORRIDOR_DEPTH: i32 = 3;
 /// The most pieces one start may emit. A start is meant to be a mine, not a level: the main
 /// corridor is bounded by [`MAX_CORRIDOR_DEPTH`] upstream, and the branches are measured against
-/// this budget so a single `/place` cannot walk an unbounded piece tree.
-pub const MAX_PIECES: usize = 32;
-/// The straight run of a branch corridor, in segments (upstream allows 9 pieces *and* turns).
-pub const MAX_BRANCH_SEGMENTS: usize = 3;
+/// this budget so a single `/place` cannot walk an unbounded piece tree. The budget is the worst
+/// legitimate assembly the loops below can emit — one entrance, four corridor segments
+/// (`depth` 0..=`MAX_CORRIDOR_DEPTH`), a nine-segment branch and one room hanging off each —
+/// so it bounds a `/place` without ever truncating a start upstream could generate.
+pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4;
+/// The straight run of a branch corridor, in segments: upstream's
+/// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
+/// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
+/// (`BetterMineshaftGenerator.java:35`). The port has no end-of-chain piece kinds yet, so the
+/// nine segments are branch/stair pieces; the turns and intersections upstream may place in
+/// the middle of the chain are recorded gaps.
+pub const MAX_BRANCH_SEGMENTS: usize = SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize;
 /// The required biome entries of `has_structure/better_mineshaft_oak.json` (the other three are
 /// optional Terralith/Vibrant Journeys/NeoForge entries).
 pub const BIOME_ENTRIES: [&str; 4] = [
@@ -619,9 +627,11 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             break;
         };
 
-        // A branch hangs off one side wall, a run of at most three segments. Each segment draws
-        // its kind the way `generateAndAddSmallTunnelPiece` does: `nextInt(100) >= 80` is a stair,
-        // which takes the run four blocks lower and it continues there.
+        // A branch hangs off one side wall, a run of at most
+        // [`SMALL_SHAFT_PIECE_CHAIN_LENGTH`] segments (upstream places its end-of-chain piece
+        // there). Each segment draws its kind the way `generateAndAddSmallTunnelPiece` does:
+        // `nextInt(100) >= 80` is a stair, which takes the run four blocks higher and it
+        // continues there.
         if random.next_f32() < SMALL_SHAFT_SPAWN_RATE {
             let side = if random.next_i32(2) == 0 {
                 right_of(request.facing)
@@ -1255,12 +1265,12 @@ mod tests {
         assert!(assembly.refusal.is_none());
         assert_eq!(assembly.count(PieceKind::Entrance), 1);
         assert_eq!(assembly.count(PieceKind::Corridor), 4);
-        assert_eq!(assembly.count(PieceKind::Branch), 2);
+        assert_eq!(assembly.count(PieceKind::Branch), 8);
         assert_eq!(assembly.count(PieceKind::Stairs), 1);
         assert_eq!(assembly.count(PieceKind::Room), 1);
         assert_eq!(
             assembly.summary(),
-            "9 pieces (entrance 1, corridor 4, branch 2, stairs 1, room 1)"
+            "15 pieces (entrance 1, corridor 4, branch 8, stairs 1, room 1)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -1495,7 +1505,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 3, room 1)"
+            "15 pieces (entrance 1, corridor 3, branch 5, stairs 4, room 2)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -1507,7 +1517,7 @@ mod tests {
         }
         assert!(lines[2].contains(&first.summary()));
         assert!(
-            lines[2].contains("stairs 3"),
+            lines[2].contains("stairs 4"),
             "the readout names the stair kind"
         );
     }
@@ -1827,6 +1837,74 @@ mod tests {
             }
         }
         assert!(stairs_seen > 0, "no seed in the sample placed a stair");
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_a_contiguous_branch_run_at_the_upstream_bound() {
+        // Upstream's branch chain is bounded by `smallShaftPieceChainLength = 9`
+        // (`ConfigModule.java:36`; the end-of-chain piece is placed once
+        // `chainLength > 9 - 2`, `BetterMineshaftGenerator.java:35`), so a spawned
+        // branch must be able to run at least seven contiguous segments. Only a
+        // stair piece moves the run (+4); the run's pieces stay adjacent along
+        // their facing axis. A cap of 3 fails this by construction.
+        let mut best = 0;
+        let mut best_seed = -1_i64;
+        for seed in 0..200 {
+            let assembly = assemble_with(seed);
+            let mut run = 0;
+            let mut previous: Option<&PieceSpec> = None;
+            for piece in &assembly.pieces {
+                let in_run = piece.kind == PieceKind::Branch || piece.kind == PieceKind::Stairs;
+                if !in_run {
+                    previous = None;
+                    run = 0;
+                    continue;
+                }
+                run += 1;
+                if let Some(previous) = previous {
+                    let axis = previous.facing.axis();
+                    let expected = match previous.facing {
+                        Facing::South | Facing::East => previous.bounds.max[axis] + 1,
+                        Facing::North | Facing::West => previous.bounds.min[axis] - 1,
+                    };
+                    let reached = if matches!(previous.facing, Facing::South | Facing::East) {
+                        piece.bounds.min[axis]
+                    } else {
+                        piece.bounds.max[axis]
+                    };
+                    assert_eq!(reached, expected, "seed {seed}: the run is not contiguous");
+                    let rise = if previous.kind == PieceKind::Stairs {
+                        STAIRS_RISE
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        piece.bounds.min[1],
+                        previous.bounds.min[1] + rise,
+                        "seed {seed}: only a stair may move the run's height"
+                    );
+                }
+                previous = Some(piece);
+                if run > best {
+                    best = run;
+                    best_seed = seed;
+                }
+            }
+            assert!(
+                assembly.total() <= MAX_PIECES,
+                "seed {seed}: {} exceeds the piece budget",
+                assembly.summary()
+            );
+        }
+        assert!(
+            best >= 7,
+            "no seed in 0..200 found a contiguous branch run of >= 7 segments \
+             (best {best} at seed {best_seed}, cap {MAX_BRANCH_SEGMENTS})"
+        );
+        assert_eq!(
+            MAX_BRANCH_SEGMENTS, SMALL_SHAFT_PIECE_CHAIN_LENGTH as usize,
+            "the branch cap is upstream's smallShaftPieceChainLength"
+        );
     }
 
     #[test]

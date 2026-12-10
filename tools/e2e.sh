@@ -11,7 +11,7 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `15 pieces (entrance 1, corridor 4, branch 6, stairs 3, room 1)` — the numbers
+#      `15 pieces (entrance 1, corridor 3, branch 5, stairs 4, room 2)` — the numbers
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
@@ -64,6 +64,11 @@
 #      strictly between those columns at the vault spring line (floor+5), no fence on the leg
 #      columns at that level, and reads one beam cell back with `ctl block`.
 #   SELFTEST=4    leg H with an impossible beam-cell expectation (100000): FAIL + EXIT:1.
+#   I. the upstream 9-segment branch bound (0.2.5): `/bettermineshafts last` prints every
+#      branch/stair box in chain order; a placed start must show a contiguous run of >= 4
+#      branch/stair pieces at one base-height band (only a stair lifts the run, by four),
+#      and the run's union box is scanned with `ctl blocks` for the blocks its pieces wrote.
+#   SELFTEST=5    leg I demanding an impossible run length (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -339,6 +344,9 @@ CRAFTING_TABLE_MIN=1
 # Leg H's counterfactual: no corridor hangs 100000 beam cells between its legs.
 HANGING_MIN=1
 [ "$SELFTEST" = 4 ] && HANGING_MIN=100000
+# Leg I's counterfactual: no placed start shows a 100000-segment branch run.
+BRANCH_RUN_MIN=4
+[ "$SELFTEST" = 5 ] && BRANCH_RUN_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -711,8 +719,119 @@ echo "  room decorations: iron_bars=$IRON_N (need >= $IRON_BARS_MIN), crafting_t
 [ "$CRAFT_N" -ge "$CRAFTING_TABLE_MIN" ] \
     || fail "no $CRAFTING_TABLE_MIN-cell crafting-table total was written by the 50% roll: $CRAFT_N"
 
+say "I: a placed start's branch run reaches the upstream chain at one height band"
+# `/bettermineshafts last` prints every branch/stair box in chain order. A run at one
+# base-height band is consecutive printed pieces with the same facing, each starting one
+# block past the previous piece's far face, all sharing the run's first minY — only a stair
+# lifts a run (+4), so the piece after a stair is a new band. The old 3-segment cap could
+# never show four; upstream's chain length is nine.
+BEST_RUN_N=0; BEST_RUN_BOX=""; BEST_RUN_CHUNK=""; BEST_RUN_Y=0; BEST_RUN_FACING=""
+analyse_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing
+    local run_n=0 run_y=0 run_facing="" prev_max=-999999 prev_min=999999 prev_axis=0 prev_positive=1
+    local run_x1=0 run_y1=0 run_z1=0 run_x2=0 run_y2=0 run_z2=0 axis=0 positive=1
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in
+            south|north) axis=2 ;;
+            east|west) axis=0 ;;
+            *) continue ;;
+        esac
+        case "$facing" in
+            south|east) positive=1 ;;
+            *) positive=0 ;;
+        esac
+        local cur_min_axis cur_max_axis
+        if [ "$axis" = 2 ]; then cur_min_axis=$z1; cur_max_axis=$z2; else cur_min_axis=$x1; cur_max_axis=$x2; fi
+        local contiguous=0
+        if [ "$run_n" -gt 0 ] && [ "$facing" = "$run_facing" ] && [ "$y1" = "$run_y" ]; then
+            if [ "$positive" = 1 ] && [ "$cur_min_axis" = $((prev_max + 1)) ]; then contiguous=1; fi
+            if [ "$positive" = 0 ] && [ "$cur_max_axis" = $((prev_min - 1)) ]; then contiguous=1; fi
+        fi
+        if [ "$contiguous" = 1 ]; then
+            run_n=$((run_n + 1))
+            [ "$x1" -lt "$run_x1" ] && run_x1=$x1
+            [ "$y1" -lt "$run_y1" ] && run_y1=$y1
+            [ "$z1" -lt "$run_z1" ] && run_z1=$z1
+            [ "$x2" -gt "$run_x2" ] && run_x2=$x2
+            [ "$y2" -gt "$run_y2" ] && run_y2=$y2
+            [ "$z2" -gt "$run_z2" ] && run_z2=$z2
+        else
+            run_n=1; run_y=$y1; run_facing=$facing
+            run_x1=$x1; run_y1=$y1; run_z1=$z1; run_x2=$x2; run_y2=$y2; run_z2=$z2
+        fi
+        prev_axis=$axis; prev_positive=$positive
+        if [ "$axis" = 2 ]; then prev_min=$z1; prev_max=$z2; else prev_min=$x1; prev_max=$x2; fi
+        if [ "$run_n" -gt "$BEST_RUN_N" ]; then
+            BEST_RUN_N=$run_n
+            BEST_RUN_BOX="$run_x1 $run_y1 $run_z1 $run_x2 $run_y2 $run_z2"
+            BEST_RUN_CHUNK=$label; BEST_RUN_Y=$run_y; BEST_RUN_FACING=$run_facing
+        fi
+    done < <(printf '%s\n' "$text" | grep -E ': (branch|stair) [0-9]+ box ' || true)
+}
+branch_sweep() { # cx1 cx2 cz1 cz2 skip_inner(0|1)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_last "$cx,$cz" "$last"
+            if [ "$BEST_RUN_N" -ge "$BRANCH_RUN_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start') band run=$BEST_RUN_N at y $BEST_RUN_Y facing $BEST_RUN_FACING"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! branch_sweep 61 67 61 67 0; then
+    echo "  no run >= $BRANCH_RUN_MIN in chunks 61..67 (best $BEST_RUN_N at $BEST_RUN_CHUNK); widening the sweep"
+    branch_sweep 57 71 57 71 1 || true
+fi
+echo "  branch run: best=$BEST_RUN_N segments at one band (need >= $BRANCH_RUN_MIN), chunk $BEST_RUN_CHUNK y=$BEST_RUN_Y facing $BEST_RUN_FACING, SELFTEST=$SELFTEST"
+[ "$BEST_RUN_N" -ge "$BRANCH_RUN_MIN" ] \
+    || fail "no placed start showed a $BRANCH_RUN_MIN-segment branch run at one base-height band (best $BEST_RUN_N)"
+read -r BCX BCZ <<<"${BEST_RUN_CHUNK/,/ }"
+read -r UX1 UY1 UZ1 UX2 UY2 UZ2 <<<"$BEST_RUN_BOX"
+go_to_site $((BCX * 16)) $((BCZ * 16))
+resync $((BCX * 16)) $((BCZ * 16))
+ctl blocks "$UX1" "$UY1" "$UZ1" "$UX2" "$UY2" "$UZ2" > "$SCRATCH/branch-run.json"
+RUN_PLANKS=$(count_of "$SCRATCH/branch-run.json" minecraft:oak_planks)
+RUN_RAILS=$(count_of "$SCRATCH/branch-run.json" minecraft:rail)
+RUN_POWERED=$(count_of "$SCRATCH/branch-run.json" minecraft:powered_rail)
+echo "  run box [$UX1,$UY1,$UZ1]..[$UX2,$UY2,$UZ2]: oak_planks=$RUN_PLANKS rail=$RUN_RAILS powered_rail=$RUN_POWERED"
+[ "$RUN_PLANKS" -ge 10 ] || fail "the run's scanned box holds only $RUN_PLANKS oak_planks"
+[ $((RUN_RAILS + RUN_POWERED)) -ge 1 ] || fail "the run's scanned box holds no rail"
+RUN_POS=$(pos_in_box "$SCRATCH/branch-run.json" minecraft:rail)
+[ "$RUN_POS" != null ] || RUN_POS=$(pos_in_box "$SCRATCH/branch-run.json" minecraft:oak_planks)
+read -r RUN_X RUN_Y RUN_Z <<<"$(echo "$RUN_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+RUN_STATE=$(state_at "$RUN_X" "$RUN_Y" "$RUN_Z")
+echo "ctl blocks $RUN_X $RUN_Y $RUN_Z -> $RUN_STATE (inside the $BEST_RUN_N-segment run at chunk $BEST_RUN_CHUNK)"
+case "$RUN_STATE" in
+    minecraft:rail*|minecraft:powered_rail*|minecraft:oak_planks*) ;;
+    *) fail "the run cell at $RUN_X $RUN_Y $RUN_Z reads $RUN_STATE" ;;
+esac
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
 echo "      oak_fence beam between legs [$BEAM_LO, $BEAM_HI] at y=$BEAM_Y read back at $BEAM_AT;"
-echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused"
+echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused,"
+echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game"
