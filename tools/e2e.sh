@@ -11,7 +11,7 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1, ore deposits 0, zombie rooms 0)` — the numbers
+#      `15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0)` — the numbers
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs and turns included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
@@ -55,7 +55,7 @@
 #                  which proves leg C's blocks came from this package.
 #   SELFTEST=1     leg F with a corrupted brick-floor expectation (1000 cells
 #                  instead of 30), which a placed room cannot satisfy: FAIL + EXIT:1.
-#   SELFTEST=2     leg A with a corrupted expectation (18 pieces instead of 17) —
+#   SELFTEST=2     leg A with a corrupted expectation (16 pieces instead of 15) —
 #                  the earlier counterfactual, kept so the readout stays fail-capable.
 #   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
 #                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
@@ -97,6 +97,13 @@
 #      off end pieces, so the sweep widens (57..71, then 53..75 in default mode)
 #      until both kinds have been seen.
 #   SELFTEST=9    leg M demanding an impossible end-piece count (100000): FAIL + EXIT:1.
+#   N. side-room dungeon (0.2.10): `/bettermineshafts last` prints every dungeon
+#      box. A placed workstation room rolls `workstationDungeonSpawnRate` (0.25)
+#      and spawns a 9x4x9 dungeon at minY-4 below itself
+#      (`SideRoom.addChildren:73-96`). The leg sweeps placements (widening in
+#      default mode), scans a dungeon's box with `ctl blocks` for its spawner
+#      and loot chest, and reads the spawner cell back with `ctl block`.
+#   SELFTEST=10   leg N demanding an impossible dungeon count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -360,8 +367,8 @@ launch bettermineshafts "$GAME"
 say "A: /bettermineshafts status"
 STATUS=$(ctl command "/bettermineshafts status" | chat_all)
 echo "$STATUS"
-EXPECTED_PIECES=17
-[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=18
+EXPECTED_PIECES=15
+[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=16
 # Leg F's counterfactual: no placed room writes 1000 brick cells, so SELFTEST=1 fails there.
 ROOM_BRICK_MIN=30
 [ "$SELFTEST" = 1 ] && ROOM_BRICK_MIN=1000
@@ -387,6 +394,9 @@ INTERSECTION5_MIN=1
 # Leg M's counterfactual: no placed start shows 100000 of either end piece.
 END_MIN=1
 [ "$SELFTEST" = 9 ] && END_MIN=100000
+# Leg N's counterfactual: no placed start shows 100000 side-room dungeons.
+DUNGEON_MIN=1
+[ "$SELFTEST" = 10 ] && DUNGEON_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1451,6 +1461,101 @@ for cand in "${ZOMBIE_CANDS[@]}"; do
 done
 [ -n "$ZOMBIE_CELL" ] || fail "no scanned zombie-room box held a spawner"
 
+say "N: a placed workstation room spawns a side-room dungeon four blocks below itself"
+# `/bettermineshafts last` prints every dungeon box. A workstation room rolls
+# `workstationDungeonSpawnRate` (0.25) in `SideRoom.addChildren:73-96` and, on
+# the roll, spawns the 9x4x9 dungeon at `minY - 4` below itself, reached by
+# the room's ladder and trapdoor. The leg sweeps placements, records dungeon
+# boxes, then scans the first box holding both a spawner and a loot chest,
+# reading the spawner cell back with `ctl block`.
+DUNGEON_FOUND_N=0
+DUNGEON_CANDS=()
+analyse_dungeon_last() { # chunk-label last-text
+    local label=$1 text=$2 line body kind _idx _boxword rest
+    local x1 y1 z1 dots x2 y2 z2 fword facing
+    while IFS= read -r line; do
+        body=${line#*: }
+        read -r kind _idx _boxword rest <<<"$body"
+        rest=${rest//[\[\],]/ }
+        read -r x1 y1 z1 dots x2 y2 z2 fword facing <<<"$rest"
+        [ -n "$facing" ] || continue
+        case "$facing" in south|north|east|west) ;; *) continue ;; esac
+        if [ "$kind" = dungeon ]; then
+            # The dungeon sits at minY-4 below its room: its box is 9x4x9.
+            DUNGEON_FOUND_N=$((DUNGEON_FOUND_N + 1))
+            DUNGEON_CANDS+=("$x1|$y1|$z1|$x2|$y2|$z2|$facing|$label")
+        fi
+    done < <(printf '%s\n' "$text" | grep -E ': dungeon [0-9]+ box ' || true)
+}
+dungeon_sweep() { # cx1 cx2 cz1 cz2 skip_mode(0=none,1=skip 61..67,2=skip 57..71)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            if [ "$skip" = 2 ] && [ "$cx" -ge 57 ] && [ "$cx" -le 71 ] && [ "$cz" -ge 57 ] && [ "$cz" -le 71 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_dungeon_last "$cx,$cz" "$last"
+            if [ "$DUNGEON_FOUND_N" -ge "$DUNGEON_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  dungeons at chunk $cx,$cz: dungeons=$DUNGEON_FOUND_N"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! dungeon_sweep 61 67 61 67 0; then
+    echo "  dungeons=$DUNGEON_FOUND_N (need >= $DUNGEON_MIN); widening the sweep"
+    dungeon_sweep 57 71 57 71 1 || true
+fi
+if [ "$DUNGEON_MIN" = 1 ] && [ "$DUNGEON_FOUND_N" -lt 1 ]; then
+    echo "  dungeons=$DUNGEON_FOUND_N; widening once more (default mode only)"
+    dungeon_sweep 53 75 53 75 2 || true
+fi
+echo "  dungeons: dungeons=$DUNGEON_FOUND_N (need >= $DUNGEON_MIN), SELFTEST=$SELFTEST"
+[ "$DUNGEON_FOUND_N" -ge "$DUNGEON_MIN" ] \
+    || fail "no placed start showed a $DUNGEON_MIN side-room dungeon below a workstation room (found $DUNGEON_FOUND_N dungeons)"
+# Scan dungeon candidates until one's box holds both its spawner and a chest.
+DUNGEON_CELL=""; DUNGEON_CHUNK=""
+for cand in "${DUNGEON_CANDS[@]}"; do
+    IFS='|' read -r DX1 DY1 DZ1 DX2 DY2 DZ2 DFACING DLABEL <<<"$cand" || true
+    read -r DCX DCZ <<<"${DLABEL/,/ }"
+    go_to_site $((DCX * 16)) $((DCZ * 16))
+    resync $((DCX * 16)) $((DCZ * 16))
+    ctl blocks "$DX1" "$DY1" "$DZ1" "$DX2" "$DY2" "$DZ2" > "$SCRATCH/side-room-dungeon.json"
+    D_SPAWNERS=$(count_of "$SCRATCH/side-room-dungeon.json" minecraft:spawner)
+    D_CHESTS=$(count_of "$SCRATCH/side-room-dungeon.json" minecraft:chest)
+    D_LADDERS=$(count_of "$SCRATCH/side-room-dungeon.json" minecraft:ladder)
+    echo "  dungeon box [$DX1,$DY1,$DZ1]..[$DX2,$DY2,$DZ2] facing $DFACING at chunk $DLABEL: spawner=$D_SPAWNERS chest=$D_CHESTS ladder=$D_LADDERS"
+    if [ "$D_SPAWNERS" -ge 1 ] && [ "$D_CHESTS" -ge 1 ]; then
+        D_POS=$(pos_in_box "$SCRATCH/side-room-dungeon.json" minecraft:spawner)
+        read -r D_X D_Y D_Z <<<"$(echo "$D_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        DUNGEON_STATE=$(block_at "$D_X" "$D_Y" "$D_Z")
+        echo "ctl block $D_X $D_Y $D_Z -> $DUNGEON_STATE (the side-room dungeon's spawner at chunk $DLABEL)"
+        case "$DUNGEON_STATE" in
+            minecraft:spawner*) ;;
+            *) fail "the dungeon spawner cell at $D_X $D_Y $D_Z reads $DUNGEON_STATE" ;;
+        esac
+        DUNGEON_CELL="$D_X $D_Y $D_Z"; DUNGEON_CHUNK=$DLABEL
+        break
+    fi
+done
+[ -n "$DUNGEON_CELL" ] || fail "no scanned dungeon box held both a spawner and a chest"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1459,4 +1564,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back"

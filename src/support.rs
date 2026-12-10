@@ -112,7 +112,7 @@ static KEYS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, mod_ap
 /// Every block the port may place: the fixed set the piece writers name, plus every block id the
 /// thirteen carried structure configs name (all palettes, so a variant's own palette resolves).
 /// A test beside this table reads the carried files and fails if one names a block it lacks.
-pub const REQUESTED_BLOCKS: [&str; 95] = [
+pub const REQUESTED_BLOCKS: [&str; 96] = [
     "minecraft:acacia_fence",
     "minecraft:acacia_planks",
     "minecraft:acacia_slab",
@@ -126,6 +126,7 @@ pub const REQUESTED_BLOCKS: [&str; 95] = [
     "minecraft:brown_mushroom_block",
     "minecraft:brown_terracotta",
     "minecraft:cave_air",
+    "minecraft:chest",
     "minecraft:chiseled_red_sandstone",
     "minecraft:chiseled_sandstone",
     "minecraft:chiseled_stone_bricks",
@@ -293,6 +294,7 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
             runtime::PieceKind::Intersection5 => "intersection5",
             runtime::PieceKind::OreDeposit => "ore_deposit",
             runtime::PieceKind::ZombieVillagerRoom => "zombie_room",
+            runtime::PieceKind::SideRoomDungeon => "dungeon",
             _ => continue,
         };
         let min = piece.bounds.min;
@@ -643,6 +645,7 @@ mod tests {
             leg_variant: LegVariant::Inner,
             turn: None,
             ore: None,
+            downstairs: false,
         }];
         let lines = lines_for_start(&[0, 0], &inner);
         let corridor = lines
@@ -685,6 +688,7 @@ mod tests {
             leg_variant: LegVariant::Edge,
             turn: Some(runtime::TurnDirection::Left),
             ore: None,
+            downstairs: false,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let turn = lines
@@ -721,6 +725,7 @@ mod tests {
             leg_variant: LegVariant::Edge,
             turn: None,
             ore: None,
+            downstairs: false,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -757,6 +762,7 @@ mod tests {
             leg_variant: LegVariant::Edge,
             turn: None,
             ore: None,
+            downstairs: false,
         }];
         let lines = lines_for_start(&[0, 0], &assembly);
         let line = lines
@@ -799,6 +805,7 @@ mod tests {
                 leg_variant: LegVariant::Edge,
                 turn: None,
                 ore: Some(runtime::OreType::Diamond),
+                downstairs: false,
             },
             runtime::PieceSpec {
                 kind: runtime::PieceKind::ZombieVillagerRoom,
@@ -809,6 +816,7 @@ mod tests {
                 leg_variant: LegVariant::Edge,
                 turn: None,
                 ore: None,
+                downstairs: false,
             },
         ];
         let lines = lines_for_start(&[0, 0], &assembly);
@@ -835,6 +843,43 @@ mod tests {
         );
         assert!(
             assembly.summary().contains("zombie rooms 1"),
+            "{}",
+            assembly.summary()
+        );
+    }
+
+    #[test]
+    fn the_readout_names_each_side_room_dungeon() {
+        // The in-game leg parses this line to find a dungeon's box (its
+        // spawner and loot chests), so it must name the box and facing under
+        // its own word, beside the room count in the summary.
+        let mut assembly = runtime::Assembly::refused(runtime::Refusal::Budget {
+            needed: 2,
+            budget: 1,
+        });
+        assembly.start = [3, -20, 3];
+        assembly.pieces = vec![runtime::PieceSpec {
+            kind: runtime::PieceKind::SideRoomDungeon,
+            bounds: runtime::Box3::new([5, -24, 3], [13, -21, 11]),
+            facing: runtime::Facing::South,
+            depth: 0,
+            openings: Vec::new(),
+            leg_variant: LegVariant::Edge,
+            turn: None,
+            ore: None,
+            downstairs: false,
+        }];
+        let lines = lines_for_start(&[0, 0], &assembly);
+        let line = lines
+            .iter()
+            .find(|line| line.contains(": dungeon 0"))
+            .expect("the readout names the dungeon");
+        assert!(
+            line.contains("box [5, -24, 3]..[13, -21, 11] facing south"),
+            "{line}"
+        );
+        assert!(
+            assembly.summary().contains("dungeons 1"),
             "{}",
             assembly.summary()
         );

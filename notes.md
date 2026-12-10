@@ -1996,3 +1996,213 @@ After that: the terrain-driven surface tunnel and minecarts
 (`block_entity`/`entity` payloads — the chest-minecart shape is the pin's
 own mineshaft's); the biome decorations stay
 `blocked(no-biome-or-feature-placement)`.
+
+## Slice 13 — the side-room dungeon, the last piece class (0.2.10), 2026-12-11
+
+**Taken from slice 12's `## Next slice` above** (quoted there): *"The
+side-room dungeon (`SideRoomDungeon.java` 9×4×9, `:26-29`): when a
+workstation room draws the `workstationDungeonSpawnRate` roll (0.25,
+`ConfigModule.java:28`), `SideRoom.addChildren:73-96` spawns a dungeon piece
+four blocks below the room (`minY - 4`)"*. Version **0.2.9 → 0.2.10** at the
+unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins
+`e59da909…`), `content`/`deep`, LGPL-3.0-only rank 1. No publishing (the
+orchestrator appends green slices to the open request for this id).
+
+### Upstream (cited in the implementation)
+
+- `SideRoom.addChildren:73-96` — a placed workstation room rolls
+  `workstationDungeonSpawnRate` (0.25, `ConfigModule.java:28`) once and, on
+  the roll, spawns its dungeon at `minY - 4` through
+  `generateAndAddSideRoomDungeonPiece`
+  (`BetterMineshaftGenerator.java:122-134`); only the placed dungeon sets
+  `hasDownstairs` (`SideRoom.java:96-98`, saved `:56-59`, read `:47`).
+- `SideRoomDungeon.java:26-30` — dims 9×4×9 (`SECONDARY/Y/MAIN_AXIS_LEN`).
+  `:50-74` (`determineBoxPosition`) extends the box from the `minY - 4`
+  anchor: four either side on the secondary axis, nine along the main axis
+  away from the room's face on the corridor side, so the room's downstairs
+  ladder at local `[6, 0, 1]` and the dungeon's at `[4, 1..3, 1]` align.
+  `:88-122` (`postProcess`) — brick-randomized shell, carved interior,
+  corner legs, ladder column, a `cave_spider` spawner at `[4, 1, 5]`,
+  cobwebs (0.9 around the chests, 0.1 through the room), one loot chest at
+  the far wall plus a second on a half roll (`nextInt(2) == 0`), each with
+  the abandoned-mineshaft table. `addAdditionalSaveData` (`:45-48`) adds
+  nothing to the base piece tag.
+- `SideRoom.postProcess:148-156` — with a dungeon below, the room's floor
+  hole carries the ladder and its trapdoor instead of the corner legs
+  (`:119-120`: legs only when there is no dungeon).
+
+### What it adds
+
+- **`PieceKind::SideRoomDungeon`** (`SIDE_ROOM_DUNGEON_DIMS = [9, 4, 9]`) and
+  **`runtime::side_room_dungeon_box`** — upstream's anchor geometry per
+  facing at `room.minY - 4`.
+- **Spawn roll** (`runtime::assemble`): only a *placed* room rolls
+  `WORKSTATION_DUNGEON_SPAWN_RATE` (0.25) once; only a *placed* dungeon
+  (inside budget, no collision) sets the room's `downstairs`. A colliding
+  or unfunded dungeon leaves the room leg-only, as upstream.
+- **Writer** (`pieces::write_side_room_dungeon`): the upstream passes
+  above; the spawner and each chest carry block-entity payloads in the
+  pin's own shapes (the slice-12 spawner/chest shapes). The room writer
+  now writes the downstairs ladder + trapdoor when its dungeon was
+  placed, and the corner legs only when it was not.
+- **Readout**: a `dungeon {i} box […]..[…] facing {f}` line per dungeon;
+  the summary gains `dungeons N` after `zombie rooms N`.
+  `MAX_PIECES` grows by one dungeon per room (45 → 49) so the budget
+  cannot truncate a generable start.
+
+### Saved tag — additive, backward-readable (proved)
+
+The dungeon itself saves **no new fields** (upstream's
+`addAdditionalSaveData` adds nothing): only the old keys
+(`kind=side_room_dungeon`, `facing`, `depth`, `openings` when present,
+`palette`, plus the engine `BB`). The room gains one additive field,
+upstream's `hasDownstairs` byte, written only when a dungeon was placed;
+mirroring upstream's `getBoolean` (false when absent), a pre-dungeon room
+tag loads as no-downstairs, and a present-but-non-byte value is a typed
+`StructureError`. Test:
+`a_saved_side_room_dungeon_loads_from_the_old_tag_shape_with_no_new_fields`
+(dungeon old shape 9×4×9 span, old room tag → `downstairs: false`,
+`hasDownstairs: 1` reads back, a string value refuses). The converse
+direction is the closed kind set: an old binary meeting a
+`side_room_dungeon` tag refuses it as an unknown kind. **No migration is
+needed** — every pre-0.2.10 tag loads unchanged.
+
+### Upstream defect fixed (adopted)
+
+**The dungeon ladder was shaped for one orientation.** The ladder column
+hard-codes `NORTH` (`SideRoomDungeon.java:97`) whatever the piece's
+facing, and the room's downstairs ladder does the same
+(`SideRoom.postProcess:148-156`) — the slice-3/9/10/11/12 defect class.
+The port derives both ladder facings from the piece's facing
+(`pieces::write_side_room_dungeon`, `pieces::write_room`). Worth an
+upstream report? Yes, same shape; not filed (campaign rule).
+
+**Deviations recorded:** the config file is still not carried (the
+standing gap), so the port uses upstream's default rate 0.25; biome
+decorations are dropped (existing gap); `ctl block` reads a block id,
+not a block entity, so the in-game proof is the spawner/chest blocks at
+their cells — the `cave_spider` entity id and the chest loot tables ride
+the pin-verbatim payload shapes, proved by construction, not read back.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/dungeon-red.log`, remote runner,
+exit 101): `a_seed_sweep_finds_a_side_room_dungeon_spawned_below_a_workstation_room`
+— seeds 0..5000 demanding a 9×4×9 `side_room_dungeon` inside generation
+bounds whose box is exactly its parent room's `minY - 4` anchor geometry
+and whose room carries `hasDownstairs`: *"no seed in 0..5000 spawned a
+side-room dungeon below a workstation room at minY-4 (found 0)"*; plus
+`a_saved_side_room_dungeon_loads_from_the_old_tag_shape_with_no_new_fields`
+(*"a saved piece has no kind"*). Green: **53 passed, 0 failed** (three new
+tests: the sweep, the saved-tag shape, the dungeon readout line).
+**Pinned summaries moved** because the room roll now consumes one draw
+and the summary counts dungeons: the probe seed 1274 is now
+`15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0)`
+(total unchanged, new field), and the seed-320 assembly test now pins
+`16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1)`.
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every
+compile/test/package/e2e step — remote-forwarded; no scoped local fmt step
+was needed this slice, the tree was already `fmt`-clean)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **53 passed, 0 failed** (red in `dungeon-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **97,732 B**, SHA-256 `78124f9f5e8f180f7e51aca228f3ae24b5d769dffc21ea16348af144178b08d4`, **42 entries**, version **0.2.10** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (97,732 B / `78124f9f…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 53-test run is in `dungeon-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/dungeon-ladder.log` (`CHECK_EXIT:0`) |
+| e2e default (legs A–N) | **PASS + `E2E EXIT:0`** (`e2e-dungeon-default.log`): leg N found a dungeon at chunk 63,62 (`7 pieces … room 1, dungeons 1`); box `[998,-22,1029]..[1006,-19,1037]` facing west scanned `spawner=1 chest=1 ladder=3`, `ctl block 1001 -21 1033 -> minecraft:spawner` |
+| e2e `SELFTEST=10` | **FAIL + `E2E EXIT:1`** (`e2e-dungeon-selftest10.log`): demanded 100000 dungeons; the sweep found **7** — `FAIL: no placed start showed a 100000 side-room dungeon below a workstation room (found 7 dungeons)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-dungeon-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table/fence all 0 in the site column |
+| prior legs | A–M green in the same default run (probe readout with the new `dungeons 0` field, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner, intersection4 crossing, intersection5 ladder, ore deposit + zombie-room spawner all re-asserted) |
+
+Leg N verbatim (default run):
+
+```
+== N: a placed workstation room spawns a side-room dungeon four blocks below itself ==
+  chunk 63,62: bettermineshafts: last start chunk 63,62 at [1011, -18, 995] -> 7 pieces (entrance 1, corridor 4, branch 0, stairs 0, turns 0, intersections 0, intersections5 0, room 1, ore deposits 0, zombie rooms 0, dungeons 1)
+  dungeons: dungeons=1 (need >= 1), SELFTEST=0
+  dungeon box [998,-22,1029]..[1006,-19,1037] facing west at chunk 63,62: spawner=1 chest=1 ladder=3
+ctl block 1001 -21 1033 -> minecraft:spawner (the side-room dungeon's spawner at chunk 63,62)
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+No screenshot was taken this slice: the claim is about parsed piece boxes
+and scanned block counts, and the parsed `ctl blocks` numbers are the
+evidence (stated per the vision ruling). Leg N's parser was verified
+offline against a synthetic readout before the game runs
+(`evidence/bettermineshafts/dungeon-parser-probe.log`: `FOUND=1`).
+
+**Piece-class completeness (honest statement):** all eleven `PieceKind`
+variants are now built — entrance, corridor, branch, stairs, turn,
+intersection4, intersection5, room, ore deposit, zombie-villager room
+and side-room dungeon: every piece class the jar's generator rolls
+exists with a writer, a saved-tag shape and an in-game leg. What remains
+is **not** a piece kind: the terrain-driven surface tunnel's
+direction/length choice, biome decorations (`blocked`), minecart
+*entities* and general chest/furnace/barrel payloads outside the
+dungeon/zombie writers, the config file, and vanilla-mineshaft
+suppression (`blocked`).
+
+### Changelog — 0.2.10
+
+- **New:** the side-room dungeon (`SideRoomDungeon`) — a 9×4×9
+  brick-shelled dungeon spawned four blocks below a workstation room on
+  the 0.25 `workstationDungeonSpawnRate` roll (brick-randomized shell,
+  carved interior, corner legs, downstairs ladder, a `cave_spider`
+  spawner block entity, cobwebs and one or two abandoned-mineshaft loot
+  chests); a room whose dungeon was placed writes the ladder + trapdoor
+  instead of its corner legs. The last piece class the jar ships.
+- **New:** `/bettermineshafts last` prints a `dungeon … facing …` line
+  per dungeon, and the summary counts `dungeons N`. The room's additive
+  `hasDownstairs` byte is the only new saved field (a missing field
+  loads as false; the dungeon saves no new fields).
+- **Known gaps** unchanged apart from the dungeon: the terrain-driven
+  surface tunnel, biome decorations; minecart entities and general
+  chest/furnace/barrel payloads; the config file; vanilla mineshafts
+  still generate.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **side-room dungeon (`SideRoomDungeon`)** | tested — unit seed sweep (9×4×9 at the parent room's `minY - 4` anchor, inside generation bounds, room carries `hasDownstairs`; red before the kind existed), saved-tag old-shape test; leg N: dungeon box parsed from `/bettermineshafts last`, scanned with `ctl blocks` (`spawner=1 chest=1 ladder=3`), spawner cell read back with `ctl block`; `SELFTEST=10` counterfactual FAIL (7 dungeons seen vs 100000 demanded) |
+| **piece-class completeness** | all 11 `PieceKind` variants built and leg-proven (legs C–N); remaining gaps are not piece kinds (below) |
+| surface tunnel | not ported — `VerticalEntrance.determineDirection:300-361` |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| minecarts, general chests/furnaces/barrels | not ported — needs `entity` payloads / general `block_entity` payloads (the dungeon chests + zombie barrel shapes exist in their writers) |
+| vanilla mineshaft suppression, config file | blocked / not carried (standing gaps) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**The terrain-driven surface tunnel** (`VerticalEntrance.determineDirection:
+300-361`) — the last generation behaviour the jar has that the port does
+not: upstream samples the surface in a ring around the shaft at
+generation time and *chooses* a direction and a length, carving a tunnel
+from the shaft toward that surface point. The port builds the shaft half
+only (a vertical 5×5 shaft with ladder and doorway). It fits
+`content`/`deep` if the generation context can supply the ring heights
+(`GenerationContext::base_height` exists at the pin); the slice first
+gates that surface, then adds the direction/length choice to
+`runtime::assemble` with no new API beyond it.
+
+The fail-capable assertions: (unit) a seed sweep over `assemble` with a
+stubbed height ring finds a tunnel segment leaving the shaft along the
+chosen direction, contiguous with the entrance box; (in game) place
+`bettermineshafts:mineshaft_oak` and assert the tunnel's floor/rail cells
+at their own coordinates from `/bettermineshafts last`'s readout (a new
+`tunnel` line), read one cell back with `ctl block`. `SELFTEST=11`
+demanding an impossible tunnel count keeps the leg red-capable.
+
+After that: minecart entities (`entity` payloads — the chest-minecart
+shape is the pin's own mineshaft's) and general furnace/barrel/chest
+payloads; the biome decorations stay
+`blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+`blocked(no-disable-vanilla-structure-hook)`.

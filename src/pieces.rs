@@ -18,6 +18,7 @@
 //! | `Intersection4` | 7×9×7 | the layered crossing: a carved plus at two levels, walking sides, a dipping bottom rail run and a top side-to-side rail run |
 //! | `Intersection5` | 5×10×5 | the two-floor crossing: a carved lower floor and an upper floor five up, leg-randomizer pillars, a ladder between the floors, and a rail run on each level |
 //! | `Room` | 10×5×5 | brick floor/walls/ceiling patch, iron-bar columns, crafting table, the doorway into the corridor |
+//! | `SideRoomDungeon` | 9×4×9 | brick-randomized shell, carved interior, downstairs ladder, `cave_spider` spawner block entity, loot chests and cobwebs |
 //! | `OreDeposit` | 5×5×4 | a solid cobblestone lump with its ore denser in the centre (the saved `OreType`) |
 //! | `ZombieVillagerRoom` | 7×5×7 | stone room: slab/stair ceiling layers, iron door, beds, a `zombie_villager` spawner block entity, loot barrel |
 //!
@@ -118,6 +119,8 @@ pub struct Resolved {
     pub spawner: BlockState,
     pub redstone_torch: BlockState,
     pub barrel_up: BlockState,
+    /// The side-room dungeon's loot chest (upstream's `createChest` block).
+    pub chest: BlockState,
     pub stone_button: BlockState,
     pub anvil: BlockState,
     pub smithing_table: BlockState,
@@ -380,6 +383,7 @@ pub fn resolve(
         spawner: state(&BlockRef::new("minecraft:spawner"))?,
         redstone_torch: state(&BlockRef::new("minecraft:redstone_torch"))?,
         barrel_up: state(&BlockRef::with("minecraft:barrel", &[("facing", "up")]))?,
+        chest: state(&BlockRef::new("minecraft:chest"))?,
         stone_button: state(&BlockRef::new("minecraft:stone_button"))?,
         anvil: state(&BlockRef::new("minecraft:anvil"))?,
         smithing_table: state(&BlockRef::new("minecraft:smithing_table"))?,
@@ -619,6 +623,30 @@ impl Piece {
                             .get(ctx, local)
                             .is_some_and(|current| !ctx.is_air(current))
                     {
+                        self.set(ctx, local, state);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `chanceReplaceAir`: on a `chance` roll, replace each air cell.
+    fn chance_replace_air(
+        &self,
+        ctx: &mut dyn PieceContext,
+        from: [i32; 3],
+        to: [i32; 3],
+        chance: f32,
+        state: BlockState,
+    ) {
+        for y in from[1]..=to[1] {
+            for x in from[0]..=to[0] {
+                for z in from[2]..=to[2] {
+                    let local = [x, y, z];
+                    if !self.visible(ctx, local) {
+                        continue;
+                    }
+                    if self.roll(ctx) < chance && self.is_air_mut(ctx, local) {
                         self.set(ctx, local, state);
                     }
                 }
@@ -1496,6 +1524,73 @@ impl Piece {
         self.chance_fill(ctx, [2, 3, 2], [w - 2, 3, d - 2], 0.3, self.blocks.cobweb);
     }
 
+    /// `SideRoomDungeon.postProcess` (`:88-122`): a 9×4×9 brick-randomized
+    /// shell with its interior carved out, corner legs, the ladder column up
+    /// to the room's trapdoor, a `cave_spider` spawner at `[4,1,5]`, cobwebs
+    /// around the chests and through the room, and one loot chest at the far
+    /// wall plus a second on a half roll. The ladder facing follows the
+    /// piece (upstream hard-codes `NORTH`, `:97`, whatever the orientation —
+    /// the slice-3/9/10/11/12 defect class); biome decorations are dropped
+    /// (the standing gap).
+    fn write_side_room_dungeon(&self, ctx: &mut dyn PieceContext) {
+        let [width, height, depth] = runtime::SIDE_ROOM_DUNGEON_DIMS;
+        let (w, d) = (width - 1, depth - 1);
+        for y in 0..height {
+            for x in 0..width {
+                for z in 0..depth {
+                    let state = self.pick(ctx, &self.blocks.brick_random);
+                    self.set(ctx, [x, y, z], state);
+                }
+            }
+        }
+        self.carve(ctx, [1, 1, 1], [w - 1, 2, d - 1]);
+        for (x, z) in [(1, 1), (1, d - 1), (w - 1, 1), (w - 1, d - 1)] {
+            self.leg(ctx, x, z);
+        }
+        self.fill(
+            ctx,
+            [4, 1, 1],
+            [4, 3, 1],
+            self.blocks.ladder(self.spec.facing),
+        );
+        // Spawner (`:100-106`), block plus entity payload in the pin's own
+        // dungeon-spawner shape, as the zombie room writes its own.
+        self.set(ctx, [4, 1, 5], self.blocks.spawner);
+        if self.visible(ctx, [4, 1, 5]) {
+            let mut entity = Compound::new();
+            entity.insert("id".into(), Tag::String("minecraft:cave_spider".into()));
+            let mut spawn_data = Compound::new();
+            spawn_data.insert("entity".into(), Tag::Compound(entity));
+            let mut nbt = Compound::new();
+            nbt.insert("id".into(), Tag::String("minecraft:mob_spawner".into()));
+            nbt.insert("SpawnData".into(), Tag::Compound(spawn_data));
+            nbt.insert("SpawnPotentials".into(), Tag::List(Vec::new()));
+            ctx.block_entity(self.spec.local_to_world([4, 1, 5]), nbt);
+        }
+        self.chance_replace_air(ctx, [3, 1, 4], [5, 2, 6], 0.9, self.blocks.cobweb);
+        self.chance_replace_air(ctx, [1, 1, 1], [w - 1, 2, d], 0.1, self.blocks.cobweb);
+        // Loot chests (`:114-118`): one at the far wall, a second on the
+        // `nextInt(2) == 0` roll, each with the abandoned-mineshaft table.
+        let mut chest_cells = vec![[1, 1, d - 1]];
+        if ctx.random().next_int_bound(2) == 0 {
+            chest_cells.push([w - 1, 1, d - 1]);
+        }
+        for cell in chest_cells {
+            self.set(ctx, cell, self.blocks.chest);
+            if self.visible(ctx, cell) {
+                let seed = ctx.random().next_long();
+                let mut nbt = Compound::new();
+                nbt.insert("id".into(), Tag::String("minecraft:chest".into()));
+                nbt.insert(
+                    "LootTable".into(),
+                    Tag::String("minecraft:chests/abandoned_mineshaft".into()),
+                );
+                nbt.insert("LootTableSeed".into(), Tag::Long(seed));
+                ctx.block_entity(self.spec.local_to_world(cell), nbt);
+            }
+        }
+    }
+
     fn write_room(&self, ctx: &mut dyn PieceContext) {
         let [width, height, depth] = runtime::ROOM_DIMS;
         let (w, d) = (width - 1, depth - 1);
@@ -1551,10 +1646,20 @@ impl Piece {
         if self.roll(ctx) < 0.5 {
             self.set(ctx, [3, 1, 1], self.blocks.crafting_table);
         }
-        // Legs under the corners, as upstream's `SideRoom.generateLegs` does whenever there is no
-        // dungeon below (`hasDownstairs`) — and the dungeon is a recorded gap here.
-        for (x, z) in [(1, 1), (1, d - 1), (w - 1, 1), (w - 1, d - 1)] {
-            self.leg(ctx, x, z);
+        if self.spec.downstairs {
+            // Entrance to the dungeon below (`SideRoom.postProcess:148-156`):
+            // the ladder in the floor hole at local `[6,0,1]` and the room's
+            // trapdoor over it. The ladder facing follows the piece (upstream
+            // hard-codes `NORTH`); the trapdoor keeps the palette's block,
+            // whose engine default facing is upstream's `NORTH` too.
+            self.set(ctx, [6, 0, 1], self.blocks.ladder(self.spec.facing));
+            self.set(ctx, [6, 1, 1], self.blocks.trapdoor);
+        } else {
+            // Legs under the corners, as upstream's `SideRoom.generateLegs`
+            // does only when there is no dungeon below (`:119-120`).
+            for (x, z) in [(1, 1), (1, d - 1), (w - 1, 1), (w - 1, d - 1)] {
+                self.leg(ctx, x, z);
+            }
         }
     }
 }
@@ -1595,6 +1700,7 @@ impl StructurePiece for Piece {
             PieceKind::OreDeposit => self.write_ore_deposit(ctx),
             PieceKind::ZombieVillagerRoom => self.write_zombie_room(ctx),
             PieceKind::Room => self.write_room(ctx),
+            PieceKind::SideRoomDungeon => self.write_side_room_dungeon(ctx),
         }
         Ok(())
     }
@@ -1613,6 +1719,12 @@ impl StructurePiece for Piece {
         // still loads (as cobble, upstream's `getInt` default of 0).
         if let Some(ore) = self.spec.ore {
             tag.insert("oreType".into(), Tag::Int(ore.value()));
+        }
+        // Rooms with a dungeon below only: upstream's `hasDownstairs` boolean
+        // (`SideRoom.java:58`). Additive — a tag saved before the dungeon kind
+        // existed has no field and loads as false.
+        if self.spec.downstairs {
+            tag.insert("hasDownstairs".into(), Tag::Byte(1));
         }
         let openings: Vec<Tag> = self
             .spec
@@ -1767,6 +1879,19 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             ));
         }
     };
+    // The room's downstairs flag is additive like the turn and ore fields:
+    // upstream reads it with `getBoolean` (`SideRoom.java:47`), false when
+    // absent, so a pre-dungeon room tag loads as no-downstairs; a
+    // present-but-non-byte value is a typed error, never a guess.
+    let downstairs = match root.get("hasDownstairs") {
+        None => false,
+        Some(Tag::Byte(value)) => *value != 0,
+        Some(_) => {
+            return Err(StructureError(
+                "bettermineshafts: a saved hasDownstairs is not a byte".into(),
+            ));
+        }
+    };
     let palette = root
         .get("palette")
         .ok_or_else(|| StructureError("bettermineshafts: a saved piece has no palette".into()))
@@ -1783,6 +1908,7 @@ pub fn piece_from_tag(tag: &Compound) -> Result<(PieceSpec, Palette), StructureE
             leg_variant: palette.leg_variant,
             turn,
             ore,
+            downstairs,
         },
         palette,
     ))
@@ -2219,6 +2345,47 @@ mod tests {
         old.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
         let (spec, _) = piece_from_tag(&old).expect("an old save still loads");
         assert_eq!(spec.ore, None);
+    }
+
+    #[test]
+    fn a_saved_side_room_dungeon_loads_from_the_old_tag_shape_with_no_new_fields() {
+        // `SideRoomDungeon.addAdditionalSaveData` (`:45-48`) adds nothing to the
+        // base piece tag, so a dungeon saves only the old keys (kind/facing/
+        // depth/BB/palette/openings) and must load from that shape unchanged.
+        // The room it hangs below does save one additive flag, upstream's
+        // `hasDownstairs` boolean (`SideRoom.java:56-59`, read at `:47` with
+        // `getBoolean`, false when absent): a room tag without it is an old
+        // save and loads as no-downstairs.
+        let mut tag = Compound::new();
+        tag.insert("kind".into(), Tag::String("side_room_dungeon".into()));
+        tag.insert("facing".into(), Tag::String("east".into()));
+        tag.insert("depth".into(), Tag::Int(1));
+        tag.insert("BB".into(), Tag::IntArray(vec![10, -24, 30, 18, -21, 38]));
+        tag.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&tag).expect("the dungeon piece decodes");
+        assert_eq!(spec.kind.name(), "side_room_dungeon");
+        assert_eq!(spec.facing, Facing::East);
+        assert_eq!(spec.bounds.span(), [9, 4, 9]);
+
+        // An old room tag (no `hasDownstairs`) still loads.
+        let mut room = Compound::new();
+        room.insert("kind".into(), Tag::String("room".into()));
+        room.insert("facing".into(), Tag::String("south".into()));
+        room.insert("BB".into(), Tag::IntArray(vec![10, -20, 30, 19, -16, 34]));
+        room.insert("palette".into(), encode_palette(&Palette::oak_defaults()));
+        let (spec, _) = piece_from_tag(&room).expect("an old room save still loads");
+        assert_eq!(spec.kind.name(), "room");
+        assert!(!spec.downstairs, "a missing hasDownstairs loads as false");
+
+        // The saved flag reads back, and a non-byte value refuses typed.
+        room.insert("hasDownstairs".into(), Tag::Byte(1));
+        let (spec, _) = piece_from_tag(&room).expect("the downstairs room decodes");
+        assert!(spec.downstairs, "hasDownstairs reads back true");
+        room.insert("hasDownstairs".into(), Tag::String("yes".into()));
+        assert!(
+            piece_from_tag(&room).is_err(),
+            "a non-byte hasDownstairs must refuse"
+        );
     }
 
     #[test]

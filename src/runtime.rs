@@ -36,6 +36,11 @@ pub const CONFIG_MAX_Y: i32 = 30;
 pub const LANTERN_SPAWN_RATE: f32 = 0.0067;
 pub const TORCH_SPAWN_RATE: f32 = 0.02;
 pub const WORKSTATION_SPAWN_RATE: f32 = 0.025;
+/// `ConfigModule.SpawnRates.workstationDungeonSpawnRate` (default 0.25,
+/// `ConfigModule.java:28`): a placed workstation room rolls this in
+/// `SideRoom.addChildren:75` and, on the roll, spawns a side-room dungeon
+/// four blocks below itself.
+pub const WORKSTATION_DUNGEON_SPAWN_RATE: f32 = 0.25;
 pub const SMALL_SHAFT_SPAWN_RATE: f32 = 0.07;
 pub const COBWEB_SPAWN_RATE: f32 = 0.15;
 pub const SMALL_SHAFT_PIECE_CHAIN_LENGTH: i32 = 9;
@@ -92,6 +97,10 @@ pub const TURN_ROLL_MIN: i32 = 70;
 pub const STAIRS_RISE: i32 = 4;
 /// `SideRoom`'s bounds: 10 along the corridor, 5 deep, 5 high.
 pub const ROOM_DIMS: [i32; 3] = [10, 5, 5];
+/// `SideRoomDungeon`'s bounds (`SECONDARY_AXIS_LEN`/`Y_AXIS_LEN`/
+/// `MAIN_AXIS_LEN`, `SideRoomDungeon.java:26-30`): 9×4×9, spawned by
+/// `SideRoom.addChildren` at the room's `minY - 4`.
+pub const SIDE_ROOM_DUNGEON_DIMS: [i32; 3] = [9, 4, 9];
 /// `VerticalEntrance.SHAFT_LOCAL_XZ_START..=END` is 22..=26 in a 49-wide bounds: a 5×5 shaft.
 pub const SHAFT_DIMS: [i32; 3] = [5, 5, 5];
 /// `BetterMineshaftGenerator.generateAndAddBigTunnelPiece`: `chainLength > 3` stops the corridor.
@@ -100,9 +109,10 @@ pub const MAX_CORRIDOR_DEPTH: i32 = 3;
 /// corridor is bounded by [`MAX_CORRIDOR_DEPTH`] upstream, and the branches are measured against
 /// this budget so a single `/place` cannot walk an unbounded piece tree. The budget is the worst
 /// legitimate assembly the loops below can emit — one entrance, four corridor segments
-/// (`depth` 0..=`MAX_CORRIDOR_DEPTH`), a nine-segment branch and one room hanging off each —
+/// (`depth` 0..=`MAX_CORRIDOR_DEPTH`), a nine-segment branch and one room hanging off each,
+/// plus one side-room dungeon below each such room —
 /// so it bounds a `/place` without ever truncating a start upstream could generate.
-pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4;
+pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4 + 4;
 /// The straight run of a branch corridor, in segments: upstream's
 /// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
 /// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
@@ -352,6 +362,8 @@ pub enum PieceKind {
     ZombieVillagerRoom,
     /// The 10×5×5 workstation room.
     Room,
+    /// The 9×4×9 dungeon spawned below a workstation room (`SideRoomDungeon`).
+    SideRoomDungeon,
 }
 
 impl PieceKind {
@@ -367,6 +379,7 @@ impl PieceKind {
             Self::OreDeposit => "ore_deposit",
             Self::ZombieVillagerRoom => "zombie_room",
             Self::Room => "room",
+            Self::SideRoomDungeon => "side_room_dungeon",
         }
     }
 
@@ -382,6 +395,7 @@ impl PieceKind {
             "ore_deposit" => Some(Self::OreDeposit),
             "zombie_room" => Some(Self::ZombieVillagerRoom),
             "room" => Some(Self::Room),
+            "side_room_dungeon" => Some(Self::SideRoomDungeon),
             _ => None,
         }
     }
@@ -573,6 +587,13 @@ pub struct PieceSpec {
     /// other kind; an ore-deposit tag saved without the field loads as
     /// [`OreType::Cobble`], upstream's `getInt` default (see `pieces`).
     pub ore: Option<OreType>,
+    /// Rooms only: whether a side-room dungeon was spawned below this room
+    /// (upstream's `hasDownstairs`, `SideRoom.java:35`, saved at `:58`).
+    /// A dungeon below replaces the room's corner legs with the ladder and
+    /// trapdoor down to it (`SideRoom.postProcess:119-120,148-156`). `false`
+    /// on every other kind, and on a room tag saved before the dungeon kind
+    /// existed (no `hasDownstairs` field).
+    pub downstairs: bool,
 }
 
 impl PieceSpec {
@@ -614,6 +635,7 @@ impl PieceSpec {
             PieceKind::OreDeposit => ORE_DEPOSIT_DIMS,
             PieceKind::ZombieVillagerRoom => ZOMBIE_ROOM_DIMS,
             PieceKind::Room => ROOM_DIMS,
+            PieceKind::SideRoomDungeon => SIDE_ROOM_DUNGEON_DIMS,
         };
         let height = if self.kind == PieceKind::Entrance {
             self.bounds.span()[1].max(height)
@@ -673,10 +695,10 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0)`.
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -688,6 +710,7 @@ impl Assembly {
             self.count(PieceKind::Room),
             self.count(PieceKind::OreDeposit),
             self.count(PieceKind::ZombieVillagerRoom),
+            self.count(PieceKind::SideRoomDungeon),
         );
         if self.truncated {
             text.push_str(", truncated by the budget");
@@ -784,6 +807,36 @@ pub fn piece_box(near: [i32; 3], facing: Facing, dims: [i32; 3]) -> Box3 {
     Box3::new(min, max)
 }
 
+/// The bounds of the dungeon a workstation room spawns below itself:
+/// `SideRoom.addChildren:82-94` anchors it per facing (`minY - 4`, six along
+/// the room from its near secondary edge) and
+/// `SideRoomDungeon.determineBoxPosition:50-74` extends the 9×4×9 box from
+/// that anchor — four either side on the secondary axis, nine along the main
+/// axis away from the room's face on the corridor side. The room's downstairs
+/// ladder at local `[6, 0, 1]` and the dungeon's at `[4, 1..3, 1]` align
+/// under this geometry on every facing.
+pub fn side_room_dungeon_box(room: &Box3, facing: Facing) -> Box3 {
+    let y = room.min[1] - 4;
+    match facing {
+        Facing::North => Box3::new(
+            [room.min[0] + 2, y, room.max[2] - 8],
+            [room.min[0] + 10, y + 3, room.max[2]],
+        ),
+        Facing::South => Box3::new(
+            [room.min[0] + 2, y, room.min[2]],
+            [room.min[0] + 10, y + 3, room.min[2] + 8],
+        ),
+        Facing::West => Box3::new(
+            [room.max[0] - 8, y, room.min[2] + 2],
+            [room.max[0], y + 3, room.min[2] + 10],
+        ),
+        Facing::East => Box3::new(
+            [room.min[0], y, room.min[2] + 2],
+            [room.min[0] + 8, y + 3, room.min[2] + 10],
+        ),
+    }
+}
+
 /// The entrance's shaft bounds: 5×5 centred on the start corner, from the floor to `ceiling_y`.
 pub fn entrance_box(start: [i32; 3], floor_y: i32, ceiling_y: i32) -> Box3 {
     let half = (SHAFT_DIMS[0] - 1) / 2;
@@ -839,6 +892,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         leg_variant: request.leg_variant,
         turn: None,
         ore: None,
+        downstairs: false,
     };
     push(&mut assembly, entrance, request.budget);
 
@@ -865,6 +919,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             leg_variant: request.leg_variant,
             turn: None,
             ore: None,
+            downstairs: false,
         };
         let Some(corridor_index) = push(&mut assembly, corridor, request.budget) else {
             break;
@@ -1023,6 +1078,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     leg_variant: request.leg_variant,
                     turn: turn_direction,
                     ore: None,
+                    downstairs: false,
                 };
                 let Some(piece_index) = push(&mut assembly, branch, request.budget) else {
                     // A colliding or unfunded segment spawns nothing, as
@@ -1112,8 +1168,34 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 leg_variant: request.leg_variant,
                 turn: None,
                 ore: None,
+                downstairs: false,
             };
-            push(&mut assembly, room, request.budget);
+            let room_index = push(&mut assembly, room, request.budget);
+            // `SideRoom.addChildren:73-96`: a placed room rolls
+            // `workstationDungeonSpawnRate` once, and on the roll spawns its
+            // dungeon at `minY - 4` (`generateAndAddSideRoomDungeonPiece`);
+            // only the placed dungeon sets `hasDownstairs` (`:96-98`), so a
+            // colliding or unfunded dungeon leaves the room leg-only.
+            if let Some(room_index) = room_index
+                && random.next_f32() < WORKSTATION_DUNGEON_SPAWN_RATE
+            {
+                let dungeon = PieceSpec {
+                    kind: PieceKind::SideRoomDungeon,
+                    bounds: side_room_dungeon_box(&room_box, side),
+                    facing: side,
+                    depth,
+                    openings: Vec::new(),
+                    leg_variant: request.leg_variant,
+                    turn: None,
+                    ore: None,
+                    downstairs: false,
+                };
+                if push(&mut assembly, dungeon, request.budget).is_some()
+                    && let Some(room) = assembly.pieces.get_mut(room_index)
+                {
+                    room.downstairs = true;
+                }
+            }
         }
 
         // The far face is the box's high coordinate on a positive run and its low one on a
@@ -1756,17 +1838,20 @@ mod tests {
 
     #[test]
     fn a_normal_start_places_an_entrance_a_corridor_a_branch_and_a_room() {
-        // Seed 320 places all five kinds; the pinned summary is what the readout reports.
-        let assembly = assemble_with(320);
+        // Seed 75 places the entrance, corridor, branch, stairs and room
+        // (seed 320 drew no branch once the dungeon roll joined the layout);
+        // the pinned summary is what the readout reports.
+        let assembly = assemble_with(75);
         assert!(assembly.refusal.is_none());
         assert_eq!(assembly.count(PieceKind::Entrance), 1);
         assert_eq!(assembly.count(PieceKind::Corridor), 4);
-        assert_eq!(assembly.count(PieceKind::Branch), 6);
-        assert_eq!(assembly.count(PieceKind::Stairs), 1);
+        assert_eq!(assembly.count(PieceKind::Branch), 4);
+        assert_eq!(assembly.count(PieceKind::Stairs), 3);
         assert_eq!(assembly.count(PieceKind::Room), 1);
+        assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 1);
         assert_eq!(
             assembly.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 1, turns 1, intersections 0, intersections5 1, room 1, ore deposits 0, zombie rooms 0)"
+            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -2001,7 +2086,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "17 pieces (entrance 1, corridor 4, branch 6, stairs 3, turns 1, intersections 1, intersections5 0, room 1, ore deposits 0, zombie rooms 0)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2013,16 +2098,16 @@ mod tests {
         }
         assert!(lines[2].contains(&first.summary()));
         assert!(
-            lines[2].contains("stairs 3"),
+            lines[2].contains("stairs 2"),
             "the readout names the stair kind"
         );
         assert!(
-            lines[2].contains("intersections 1"),
-            "the readout names the intersection kind"
+            lines[2].contains("ore deposits 1"),
+            "the readout names the ore-deposit kind"
         );
         assert!(
-            lines[2].contains("turns 1"),
-            "the readout names the turn kind"
+            lines[2].contains("branch 6"),
+            "the readout names the branch kind"
         );
     }
 
@@ -2751,6 +2836,79 @@ mod tests {
             complete > 0 && ore_found > 0 && zombie_found > 0,
             "no seed in 0..2000 ended a run in an end piece contiguous at its band \
              within the 9-total (complete {complete}, ore {ore_found}, zombie {zombie_found})"
+        );
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_a_side_room_dungeon_spawned_below_a_workstation_room() {
+        // Upstream: a workstation room rolls `workstationDungeonSpawnRate`
+        // (0.25) in `SideRoom.addChildren:73-96` and, on the roll, spawns a
+        // 9x4x9 dungeon (`SideRoomDungeon.java:26-30`) four blocks below the
+        // room (`minY - 4`) through `generateAndAddSideRoomDungeonPiece`
+        // (`BetterMineshaftGenerator.java:122-134`); the room then carries
+        // `hasDownstairs`. The dungeon box is upstream's anchor geometry:
+        // north/south hang at `room.minX + 6` secondary with the 9-long main
+        // axis running from the room's near face away; east/west mirror it.
+        // No dungeon kind exists yet, so this fails by construction.
+        let mut complete = 0;
+        for seed in 0..5000 {
+            let assembly = assemble_with(seed);
+            for piece in &assembly.pieces {
+                if piece.kind.name() != "side_room_dungeon" {
+                    continue;
+                }
+                assert_eq!(piece.dims(), [9, 4, 9], "seed {seed}: dungeon dims");
+                assert!(
+                    piece.bounds.min[1] >= -64 && piece.bounds.max[1] < 320,
+                    "seed {seed}: dungeon out of generation bounds {}",
+                    assembly.summary()
+                );
+                let parent = assembly.pieces.iter().find(|room| {
+                    room.kind.name() == "room" && {
+                        let r = &room.bounds;
+                        let want = match room.facing {
+                            Facing::North => Box3::new(
+                                [r.min[0] + 2, r.min[1] - 4, r.max[2] - 8],
+                                [r.min[0] + 10, r.min[1] - 1, r.max[2]],
+                            ),
+                            Facing::South => Box3::new(
+                                [r.min[0] + 2, r.min[1] - 4, r.min[2]],
+                                [r.min[0] + 10, r.min[1] - 1, r.min[2] + 8],
+                            ),
+                            Facing::West => Box3::new(
+                                [r.max[0] - 8, r.min[1] - 4, r.min[2] + 2],
+                                [r.max[0], r.min[1] - 1, r.min[2] + 10],
+                            ),
+                            Facing::East => Box3::new(
+                                [r.min[0], r.min[1] - 4, r.min[2] + 2],
+                                [r.min[0] + 8, r.min[1] - 1, r.min[2] + 10],
+                            ),
+                        };
+                        want == piece.bounds
+                    }
+                });
+                let parent = parent.unwrap_or_else(|| {
+                    panic!(
+                        "seed {seed}: dungeon {:?} has no room four above it",
+                        piece.bounds
+                    )
+                });
+                assert_eq!(
+                    side_room_dungeon_box(&parent.bounds, parent.facing),
+                    piece.bounds,
+                    "seed {seed}: dungeon box is the room's minY-4 geometry"
+                );
+                assert!(
+                    parent.downstairs,
+                    "seed {seed}: the room above a dungeon carries hasDownstairs"
+                );
+                complete += 1;
+            }
+        }
+        assert!(
+            complete > 0,
+            "no seed in 0..5000 spawned a side-room dungeon below a workstation room \
+             at minY-4 (found {complete})"
         );
     }
 
