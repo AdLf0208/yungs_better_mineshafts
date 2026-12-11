@@ -156,8 +156,8 @@ changes nothing in the writers (recorded below).
 - **minecarts, chests, furnaces, barrels** — done in slices 12/13/15 (spawner, dungeon chests,
   zombie barrel, then cart entities and the room's furnace/barrel) in the pin's verified payload
   shapes.
-- **loot/torch on branch walls**: the torch placement is implemented as supports and cobwebs only;
-  wall torches need the wall behind them and are not written.
+- **loot on branch walls**: none carried (the jar ships 0 loot tables); branch wall torches are
+  written since slice 16 (below).
 
 ## The palette comes from the data, not from the code
 
@@ -2612,3 +2612,172 @@ model gives ~25 % of starts a branch against upstream's ~94 %), the config
 file, and the below-floor corridor-leg braces; the biome decorations stay
 `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
 `blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 16 — branch wall torches (0.2.13), 2026-12-11
+
+**Taken from slice 15's `## Next slice`**: *"Branch wall torches
+(`SmallTunnel.generateTorches`, `SmallTunnel.java:124,203-215`): upstream rolls
+`torchSpawnRate / 2` (0.01) per centre-line-adjacent z and, off `supports`, hangs a
+wall torch on the branch wall"*. Version **0.2.12 → 0.2.13** at the unchanged pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`),
+`content`/`deep`, LGPL-3.0-only rank 1. No publishing (the orchestrator appends
+green slices to the open request for this id).
+
+### Torches derivation (upstream, cited before coding)
+
+Shallow clone `YUNGs-Better-Mineshafts@1.21.1` `255d1367fb3260ad44e150701a951c08be6f8c83`
+(already on disk from earlier slices; re-read, not re-cloned):
+
+- `SmallTunnel.generateTorches:203-225` — for each local `z` in `0..=LOCAL_Z_END` (7):
+  a support station (`supports.contains(z)`, `:207`) is **skipped outright, before
+  any draw**; else one `nextFloat()` (`:208`) against `torchSpawnRate`
+  (`ConfigModule.java:26`, default **0.02**): `< rate / 2` (0.01) places
+  `Blocks.WALL_TORCH` at local `[1, 2, z]` facing `EAST` (`:214`), `else if <
+  rate` places it at `[LOCAL_X_END - 1, 2, z]` facing `WEST` (`:221`) — each only
+  where the torch cell `isAir()` and the wall cell behind it (local x=0 / x=4) is
+  not air (`:210-212`, `:217-219`), via `replaceAirOrChains`
+  (`BetterMineshaftPiece.java:410-425`, which additionally requires
+  `canSurvive`). Post-process order puts it after biome decorations, before the
+  pillars (`SmallTunnel.java:124-125`).
+- Block id: `minecraft:wall_torch`, property `facing` (horizontal).
+
+### Gate — the wall-torch state surface exists at the pin
+
+`PieceContext::state_with` (`ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/world/structure_type.rs:299`)
+resolves `minecraft:wall_torch[facing=…]` once at piece construction (`pieces::resolve`),
+exactly like the ladders/furnaces. No `blocked(<symbol>)` was needed: the whole
+family is plain `set_block` writes through the branch writer.
+
+### Upstream defect fixed (adopted)
+
+**Every branch torch faced `EAST` or `WEST` whatever the piece's facing.**
+`generateTorches` hard-codes `Direction.EAST`/`Direction.WEST` (`:214`, `:221`) in
+world terms while the piece's secondary axis is the world X axis only for
+north/south-running branches; an east/west-running branch hangs its torches
+pointing *along* the passage instead of into it, off a wall they do not face —
+the slice-3 stair / slice-9 turn defect class. The port derives the facing from
+the piece's frame (`runtime::branch_torch_cells_for_piece`): local +x runs along
+the increasing secondary axis (`local_to_world`, `runtime.rs:651`), so a low-side
+torch faces along that axis and a high-side torch against it. Worth an upstream
+report? Yes, same shape; not filed (campaign rule).
+
+### What it adds
+
+- **`runtime::branch_torch_cells_for_piece`** — the pure rule above: branch pieces
+  only, support stations excluded from the station list the roll draws over (no
+  draw is spent on one, as upstream's `continue`), one draw per qualifying station
+  from the piece seed salted off the support stream (precomputed like the
+  supports, so the readout count and every chunk pass agree).
+- **Writer** (`pieces::branch_torches`, called last in `write_branch`): sets the
+  resolved `wall_torch[facing=…]` state only where the wall cell is not air and
+  the torch cell is air (upstream's `canPlace`). `minecraft:wall_torch` joins
+  `REQUESTED_BLOCKS` (97 → 98).
+- **Readout**: the summary gains `torches N` (`Assembly::torch_count`, the same
+  precomputed rule — a ruled cell whose wall was carved away carries no torch in
+  the world, so the readout counts ruled cells, as with the minecarts).
+  No new saved fields (a torch is a block, not piece state); every pre-0.2.13
+  saved tag loads unchanged.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/torch-red.log`, remote runner, exit 101):
+`a_seed_sweep_finds_branch_torches_only_off_support_stations_facing_the_centre`
+(*"cannot find function `branch_torch_cells_for_piece`"*). Green: **64 passed,
+0 failed** (one new test: seeds 0..2000 demanding torches exist on both sides,
+every one at local y=2 against a side wall, never on a support station, every
+facing stepping toward the piece centre — and no non-branch piece carrying one).
+Pinned summaries gained `torches 0` (probe and seed-320 assemblies rule none).
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every compile/test/package/e2e step — remote-forwarded — except two scoped local steps: `cargo fmt --manifest-path` (the remote runner does not pull source edits back) and the `launcher-game.sh build` game build (the slice-13/14/15 local shape))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **64 passed, 0 failed** (red in `torch-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **111,815 B**, SHA-256 `6bf585b81208bf5523ed5afb952585f688aaea76d514440a209f7c9287143e36`, **42 entries**, version **0.2.13** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (111,815 B / `6bf585b8…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 64-test run is in `torch-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/torch-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–Q) | **PASS + `E2E EXIT:0`** (`e2e-torch-default.log`): leg Q readout `torches 3`; first materialised torch in branch `[906,-35,967]..[910,-31,974]` facing north at chunk 62,61 — `ctl block 909 -33 971 -> minecraft:wall_torch`, single-cell scan `minecraft:wall_torch[facing=west]`, the facing stepping toward the box centre on the x axis at local y=2 |
+| e2e `SELFTEST=13` | **FAIL + `E2E EXIT:1`** (`e2e-torch-selftest13.log`): demanded 100000 torches; the widened sweeps read **56** over 240 branch candidates — `FAIL: no placed start's readout carried 100000 branch wall torch(es) (readout 56)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-torch-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table all 0 in the site column |
+| prior legs | A–P green in the same default run (probe readout with the new `torches 0` field, minecart selector, surface tunnel, side-room dungeon, ore/zombie, intersections I4/I5, turns, supports, branch all re-asserted) |
+
+Leg Q verbatim (default run, after ten empty branch boxes):
+
+```
+== Q: branch wall torches off support stations, facing the centre line ==
+  branch box [954,-23,920]..[958,-19,927] facing north at chunk 62,61: wall_torch=0
+  branch box [906,-35,967]..[910,-31,974] facing north at chunk 62,61: wall_torch=1
+ctl block 909 -33 971 -> minecraft:wall_torch; ctl blocks state -> minecraft:wall_torch[facing=west] (a branch wall torch at chunk 62,61)
+  torch facing=west (expect west toward the centre on the x axis, y=-33 box-min-y=-35)
+  branch torches: readout=3, torch minecraft:wall_torch[facing=west] at 909 -33 971 (chunk 62,61), SELFTEST=0
+PASS: bettermineshafts — … branch wall torch minecraft:wall_torch[facing=west] at 909 -33 971 (chunk 62,61, readout torches 3) read back
+E2E EXIT:0
+```
+
+**Harness notes:** `ctl block` answers the bare id only (the harness's own
+`state_at` comment), so the facing property is read with a single-cell
+`ctl blocks` scan at the torch's own coordinate and the two replies are asserted
+together. Leg P flaked once on its pre-existing furnace/barrel pairing (the
+barrel is an independent 1-in-4 room roll; the first coal furnace's column had
+none) — the leg now keeps sweeping rooms until one column holds both, and the
+passing rerun is the evidence above. No screenshot was taken this slice: the
+claim is about parsed block states, and the parsed `ctl blocks`/`ctl block`
+replies are the evidence (stated per the vision ruling). Leg Q's parser was
+verified offline against a synthetic readout before the game runs
+(`evidence/bettermineshafts/torch-parser-probe.log`: `PARSER_OK`).
+
+### Changelog — 0.2.13
+
+- **New:** branch wall torches — `SmallTunnel.generateTorches`'s roll ported:
+  per branch station off the support stations at `torchSpawnRate` 0.02, a
+  `minecraft:wall_torch` hung at local y=2 on a side wall, its facing derived
+  toward the passage centre (upstream-defect fix above). The summary counts
+  `torches N`.
+- **Known gaps** unchanged apart from the torches: the branch spawn-rate model
+  (the port's per-segment simplification against upstream's per-position
+  both-sides roll), the config file (defaults compiled in), below-floor
+  corridor-leg braces; biome decorations stay
+  `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+  `blocked(no-disable-vanilla-structure-hook)`.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **branch wall torches (`SmallTunnel.generateTorches`)** | tested — unit seed sweep (torches only off support stations, at y=2 against a side wall, facing stepping toward the centre on every facing; red before the rule existed); leg Q: readout `torches N` ≥ 1 over the sweep, a placed branch box scanned with `ctl blocks` for `minecraft:wall_torch`, the cell read back as bare id (`ctl block`) with its facing state (`ctl blocks` single-cell) asserted toward the centre; `SELFTEST=13` counterfactual FAIL (56 seen vs 100000 demanded) |
+| branch spawn-rate model, config file, below-floor braces | not ported — next families (below) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| vanilla mineshaft suppression | blocked — no-disable-vanilla-structure-hook |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+**The branch spawn-rate model** — from slice 15's `## Next slice`, restated in
+slice 16's gaps: upstream rolls a branch off **both sides of every corridor
+segment** at `smallShaftSpawnRate` 0.07 (`BigTunnel.buildSmallShaftsLeft/Right`,
+per position along the segment), so ~94 % of starts grow at least one branch;
+the port rolls once per corridor segment, giving ~25 %. Fixing it means
+replacing the per-segment roll in `runtime::assemble` with upstream's
+per-position both-sides placement (and the run-total/budget accounting that
+follows — `MAX_PIECES` was sized for the current shape), then re-pinning the
+probe/seed summaries. It fits `content`/`deep`: same `assemble` chain logic, no
+new API, no new saved fields.
+
+The fail-capable assertions: (unit) a seed sweep over `assemble` finds starts
+whose branch count exceeds what one roll per segment can produce (multiple
+branches off one corridor segment, at least one pair on opposite sides), with
+every run still contiguous and within the 9-segment total; (in game) place
+`bettermineshafts:mineshaft_oak` across the forceloaded chunks and assert a
+single corridor segment in `/bettermineshafts last` carries branches on both
+sides (parsed boxes straddling the corridor), with one branch cell read back
+with `ctl block`. `SELFTEST=14` demanding an impossible both-sides count keeps
+the leg red-capable.
+
+After that: the config file, and the below-floor corridor-leg braces; the biome
+decorations stay `blocked(no-biome-or-feature-placement)` and vanilla
+suppression stays `blocked(no-disable-vanilla-structure-hook)`.

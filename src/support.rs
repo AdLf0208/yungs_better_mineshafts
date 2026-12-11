@@ -165,7 +165,7 @@ static KEYS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, mod_ap
 /// Every block the port may place: the fixed set the piece writers name, plus every block id the
 /// thirteen carried structure configs name (all palettes, so a variant's own palette resolves).
 /// A test beside this table reads the carried files and fails if one names a block it lacks.
-pub const REQUESTED_BLOCKS: [&str; 97] = [
+pub const REQUESTED_BLOCKS: [&str; 98] = [
     "minecraft:acacia_fence",
     "minecraft:acacia_planks",
     "minecraft:acacia_slab",
@@ -261,6 +261,7 @@ pub const REQUESTED_BLOCKS: [&str; 97] = [
     "minecraft:stripped_oak_log",
     "minecraft:stripped_spruce_log",
     "minecraft:vine",
+    "minecraft:wall_torch",
     "minecraft:white_terracotta",
     "minecraft:yellow_terracotta",
 ];

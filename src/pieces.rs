@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | `Entrance` | 5×(surface−floor−1)×5 | patched+randomized shaft walls, plank floor, carved 3×3 shaft, ladder, stone-brick doorway, four legs |
 //! | `Corridor` | 9×8×24 | randomized walls, plank/randomized floor, vaulted carve, fence supports on the covered cells, corridor legs (`edge`/`inner`) with hanging support beams between them, rails, hanging lanterns, gravel piles, vines |
-//! | `Branch` | 5×5×8 | the same at small scale, with a torch-free, support-and-rail run |
+//! | `Branch` | 5×5×8 | the same at small scale, with supports, rails and wall torches off the support stations |
 //! | `Stairs` | 5×9×5 | five descending slices, each with its floor and a rail that climbs the passage |
 //! | `Turn` | 5×5×5 | the square mid-chain turn: entry and exit openings, deterministic entry/corner/exit rails |
 //! | `Intersection4` | 7×9×7 | the layered crossing: a carved plus at two levels, walking sides, a dipping bottom rail run and a top side-to-side rail run |
@@ -128,6 +128,9 @@ pub struct Resolved {
     pub blast_furnace: BlockState,
     /// The workstation room's furnaces, in [`LADDER_FACINGS`] order.
     pub furnaces: [BlockState; 4],
+    /// The branch wall torches, in [`LADDER_FACINGS`] order (the facing steps
+    /// toward the passage centre; see `runtime::branch_torch_cells_for_piece`).
+    pub wall_torches: [BlockState; 4],
     /// Top-half cobblestone stairs, in [`LADDER_FACINGS`] order.
     pub cobble_stairs_top: [BlockState; 4],
     /// Top-half inner-corner cobblestone stairs: shape (0 = inner_right,
@@ -211,6 +214,11 @@ impl Resolved {
         self.furnaces[facing_index(facing)]
     }
 
+    /// A branch wall torch facing `facing` (toward the passage centre).
+    pub fn wall_torch(&self, facing: Facing) -> BlockState {
+        self.wall_torches[facing_index(facing)]
+    }
+
     /// A black-bed half facing `facing` (`head` for the head half).
     pub fn black_bed(&self, facing: Facing, head: bool) -> BlockState {
         if head {
@@ -292,6 +300,7 @@ pub fn resolve(
         ore_blocks.push(state(&BlockRef::new(ore.block_id()))?);
     }
     let mut furnaces = Vec::new();
+    let mut wall_torches = Vec::new();
     let mut cobble_stairs_top = Vec::new();
     let mut iron_door_lower = Vec::new();
     let mut iron_door_upper = Vec::new();
@@ -300,6 +309,10 @@ pub fn resolve(
     for facing in LADDER_FACINGS {
         furnaces.push(state(&BlockRef::with(
             "minecraft:furnace",
+            &[("facing", facing.name())],
+        ))?);
+        wall_torches.push(state(&BlockRef::with(
+            "minecraft:wall_torch",
             &[("facing", facing.name())],
         ))?);
         cobble_stairs_top.push(state(&BlockRef::with(
@@ -403,6 +416,9 @@ pub fn resolve(
         blast_furnace: state(&BlockRef::new("minecraft:blast_furnace"))?,
         furnaces: <[BlockState; 4]>::try_from(furnaces).map_err(|_| {
             StructureError("bettermineshafts: the furnace table is the wrong length".into())
+        })?,
+        wall_torches: <[BlockState; 4]>::try_from(wall_torches).map_err(|_| {
+            StructureError("bettermineshafts: the wall-torch table is the wrong length".into())
         })?,
         cobble_stairs_top: <[BlockState; 4]>::try_from(cobble_stairs_top).map_err(|_| {
             StructureError("bettermineshafts: the stair table is the wrong length".into())
@@ -1198,6 +1214,22 @@ impl Piece {
         self.rails(ctx, w / 2, d);
         self.minecarts(ctx, w / 2);
         self.vines(ctx, w, d);
+        self.branch_torches(ctx, w);
+    }
+
+    /// `SmallTunnel.generateTorches` (`SmallTunnel.java:203-225`): hang a wall
+    /// torch on a side wall at the ruled cells (`runtime::branch_torch_cells_for_piece`
+    /// — support stations already excluded there), only where the wall cell
+    /// behind it is not air and the torch cell itself is air, upstream's
+    /// `canPlace` (`:212`, `:219`). The facing steps toward the centre line.
+    fn branch_torches(&self, ctx: &mut dyn PieceContext, w: i32) {
+        for (cell, facing) in runtime::branch_torch_cells_for_piece(&self.spec) {
+            let wall = [if cell[0] == 1 { 0 } else { w }, cell[1], cell[2]];
+            let wall_solid = self.get(ctx, wall).is_some_and(|state| !ctx.is_air(state));
+            if wall_solid && self.is_air_mut(ctx, cell) {
+                self.set(ctx, cell, self.blocks.wall_torch(facing));
+            }
+        }
     }
 
     /// `SmallTunnelStairs.postProcess`: five descending slices, each with its own floor and a rail.

@@ -762,10 +762,20 @@ impl Assembly {
             .sum()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0)`.
+    /// The wall torches this start's branch pieces carry, by
+    /// [`branch_torch_cells_for_piece`] — the same precomputed rule the branch
+    /// writer emits from, so the readout and the world agree on the count.
+    pub fn torch_count(&self) -> usize {
+        self.pieces
+            .iter()
+            .map(|piece| branch_torch_cells_for_piece(piece).len())
+            .sum()
+    }
+
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 0)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {}, tunnels {}, minecarts {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {}, tunnels {}, minecarts {}, torches {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -780,6 +790,7 @@ impl Assembly {
             self.count(PieceKind::SideRoomDungeon),
             self.count(PieceKind::SurfaceTunnel),
             self.minecart_count(),
+            self.torch_count(),
         );
         if self.truncated {
             text.push_str(", truncated by the budget");
@@ -1780,6 +1791,46 @@ pub fn minecart_cells_for_piece(piece: &PieceSpec) -> Vec<(i32, MinecartKind)> {
     minecart_cells(piece.dims()[2], chest, tnt, piece_seed(&piece.bounds))
 }
 
+/// The wall-torch cells one branch piece carries, as `(local cell, world facing)` pairs:
+/// `SmallTunnel.generateTorches` (`SmallTunnel.java:203-225`) — per local z, a support
+/// station is skipped outright (no draw), else one draw against
+/// [`TORCH_SPAWN_RATE`] hangs a `minecraft:wall_torch` at local `[1, 2, z]` on the low
+/// half of the roll (`< rate / 2`) or `[width - 2, 2, z]` on the high half. The facing
+/// steps toward the piece's centre line along its secondary axis: upstream hard-codes
+/// `EAST`/`WEST` world facings (`:214`, `:221`) whatever the piece's facing — the same
+/// defect class as the slice-3 stair and slice-9 turn rails — so a branch running
+/// east or west would hang its torches along the passage instead of into it; the port
+/// derives the facing from the piece's frame (`local_to_world` runs local +x along the
+/// increasing secondary axis). Drawn from the piece's own seed, salted so the torch
+/// stream does not replay the support stream, and precomputed like the supports so the
+/// readout's count and every chunk pass agree. Only `Branch` pieces carry torches.
+pub fn branch_torch_cells_for_piece(piece: &PieceSpec) -> Vec<([i32; 3], Facing)> {
+    if piece.kind != PieceKind::Branch {
+        return Vec::new();
+    }
+    let [width, _, length] = piece.dims();
+    let seed = piece_seed(&piece.bounds);
+    let supports = branch_supports(length, seed);
+    let toward_centre_low = match piece.facing.right() {
+        [1, 0, 0] => Facing::East,
+        _ => Facing::South,
+    };
+    let mut random = VanillaRandom::new((seed ^ 0x746f_7263_685f_7c73) as i64);
+    let mut torches = Vec::new();
+    for z in 0..length {
+        if supports.contains(&z) {
+            continue;
+        }
+        let roll = random.next_f32();
+        if roll < TORCH_SPAWN_RATE / 2.0 {
+            torches.push(([1, 2, z], toward_centre_low));
+        } else if roll < TORCH_SPAWN_RATE {
+            torches.push(([width - 2, 2, z], toward_centre_low.opposite()));
+        }
+    }
+    torches
+}
+
 /// `BigTunnel.buildGravelDeposits`: with `chance` over each z, a pile on the left when the draw is
 /// below half the chance and on the right when it is below the whole one. `(z, right)`.
 pub fn gravel_piles(length: i32, chance: f32, seed: u64) -> Vec<(i32, bool)> {
@@ -2142,7 +2193,7 @@ mod tests {
         assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 1);
         assert_eq!(
             assembly.summary(),
-            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0, minecarts 1)"
+            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0, minecarts 1, torches 0)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -2377,7 +2428,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 0)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2454,6 +2505,86 @@ mod tests {
         // Every cart's entity stays on the centre line the rails occupy.
         assert_eq!(MinecartKind::Chest.id(), "minecraft:chest_minecart");
         assert_eq!(MinecartKind::Tnt.id(), "minecraft:tnt_minecart");
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_branch_torches_only_off_support_stations_facing_the_centre() {
+        // `SmallTunnel.generateTorches` (`SmallTunnel.java:203-225`): per local
+        // z, a support station (`supports.contains(z)`) is skipped outright,
+        // else one draw against `torchSpawnRate` (0.02, `ConfigModule.java:26`)
+        // hangs a wall torch at local `[1, 2, z]` on the low half and
+        // `[LOCAL_X_END - 1, 2, z]` on the high half. Upstream hard-codes
+        // `EAST`/`WEST` world facings (`:214`, `:221`) whatever the piece's
+        // facing — the slice-3/9 defect class — so the port derives the facing
+        // toward the centre line from the piece's own frame: a low-side torch
+        // faces along the increasing secondary axis, a high-side torch against
+        // it. The sweep demands torches exist, both sides are drawn, every one
+        // sits at y=2 against a side wall, never on a support station, and
+        // every facing steps toward the piece's centre.
+        let mut torches = 0usize;
+        let mut low = 0usize;
+        let mut high = 0usize;
+        let mut facings: Vec<Facing> = Vec::new();
+        for seed in 0..2000_i64 {
+            let assembly = assemble_with(seed);
+            for piece in &assembly.pieces {
+                let cells = branch_torch_cells_for_piece(piece);
+                if piece.kind != PieceKind::Branch {
+                    assert!(
+                        cells.is_empty(),
+                        "seed {seed}: a {:?} piece carries a branch torch",
+                        piece.kind
+                    );
+                    continue;
+                }
+                let [width, _, length] = piece.dims();
+                let supports = branch_supports(length, piece_seed(&piece.bounds));
+                let secondary_axis = 2 - piece.facing.axis();
+                let centre2 = piece.bounds.min[secondary_axis] + piece.bounds.max[secondary_axis];
+                for (cell, facing) in &cells {
+                    assert_eq!(cell[1], 2, "seed {seed}: torch at {cell:?} is not at y=2");
+                    assert!(
+                        cell[0] == 1 || cell[0] == width - 2,
+                        "seed {seed}: torch at {cell:?} is not against a side wall"
+                    );
+                    assert!(
+                        !supports.contains(&cell[2]),
+                        "seed {seed}: torch at {cell:?} sits on a support station"
+                    );
+                    assert_eq!(
+                        facing.axis(),
+                        secondary_axis,
+                        "seed {seed}: torch at {cell:?} faces {facing:?}, not across the passage"
+                    );
+                    let world = piece.local_to_world(*cell);
+                    let stepped = world[secondary_axis] + facing.step()[secondary_axis];
+                    let before = (2 * world[secondary_axis] - centre2).abs();
+                    let after = (2 * stepped - centre2).abs();
+                    assert!(
+                        after < before,
+                        "seed {seed}: torch facing {facing:?} at {cell:?} does not step toward the centre"
+                    );
+                    if cell[0] == 1 {
+                        low += 1;
+                    } else {
+                        high += 1;
+                    }
+                    if !facings.contains(facing) {
+                        facings.push(*facing);
+                    }
+                    torches += 1;
+                }
+            }
+        }
+        assert!(
+            torches >= 1,
+            "no seed in 0..2000 placed a branch torch (found {torches})"
+        );
+        assert!(
+            low >= 1 && high >= 1,
+            "torches drawn on one side only (low {low}, high {high})"
+        );
+        assert_eq!(TORCH_SPAWN_RATE, 0.02);
     }
 
     #[test]

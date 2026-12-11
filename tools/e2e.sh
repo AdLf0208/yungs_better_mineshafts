@@ -121,6 +121,15 @@
 #      furnace cell back and lists its coal with `ctl container`, plus the
 #      room's loot barrel cell.
 #   SELFTEST=12   leg P demanding an impossible minecart count (100000): FAIL + EXIT:1.
+#   Q. branch wall torches (0.2.13): `SmallTunnel.generateTorches`
+#      (`SmallTunnel.java:203-225`) rolls `torchSpawnRate` (0.02) per local z off
+#      support stations and hangs a `minecraft:wall_torch` on a branch side wall,
+#      facing the centre line; the summary counts the ruled cells (`torches N`).
+#      The leg sweeps placements, scans a torch-bearing branch's box with
+#      `ctl blocks` for `minecraft:wall_torch`, asserts its facing steps toward
+#      the box centre, and reads the cell back (`ctl block` bare id, `state_at`
+#      full state — `ctl block` carries no properties).
+#   SELFTEST=13   leg Q demanding an impossible torch count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -420,6 +429,9 @@ TUNNEL_MIN=1
 # Leg P's counterfactual: no placed start carries 100000 minecarts.
 MINECART_MIN=1
 [ "$SELFTEST" = 12 ] && MINECART_MIN=100000
+# Leg Q's counterfactual: no placed start carries 100000 branch wall torches.
+TORCH_MIN=1
+[ "$SELFTEST" = 13 ] && TORCH_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1893,6 +1905,13 @@ for rlabel in "${ROOM_CHUNKS[@]}"; do
                 esac
                 F_COAL=$(echo "$CONT" | jq -r '[.slots[]? | select(.item == "minecraft:coal")] | map(.count) | add // 0' 2>/dev/null || echo 0)
                 if [ "${F_COAL:-0}" -ge 1 ]; then
+                    # The barrel is its own one-in-four roll per room: a room
+                    # whose furnace drew coal can still have missed its barrel,
+                    # so keep sweeping rooms until one column holds both.
+                    if [ "$BARRELS" -lt 1 ]; then
+                        echo "  furnace at $FX $FY $FZ holds coal but its column has no loot barrel; trying the next room"
+                        continue
+                    fi
                     FURNACE_CELL="$FX $FY $FZ"; COAL_N=$F_COAL; FURNACE_CHUNK=$rlabel
                     if [ "$BARRELS" -ge 1 ]; then
                         B_POS=$(pos_in_box "$SCRATCH/room-payload.json" minecraft:barrel)
@@ -1915,6 +1934,116 @@ done
 [ -n "$BARREL_CELL" ] || fail "no workstation-room loot barrel was read back in the furnace's brick-floor column"
 echo "  minecarts+furnace: readout=$CART_READOUT, cart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), furnace coal=$COAL_N at $FURNACE_CELL (chunk $FURNACE_CHUNK), barrel at $BARREL_CELL, SELFTEST=$SELFTEST"
 
+say "Q: branch wall torches off support stations, facing the centre line"
+# `/bettermineshafts last`'s summary counts the torches its branch pieces carry
+# (`torches N` — the precomputed `SmallTunnel.generateTorches` rule the branch
+# writer emits from, `runtime::branch_torch_cells_for_piece`). The leg sweeps
+# placements until the readout reaches its target, scans a torch-bearing
+# branch's parsed box with `ctl blocks` for `minecraft:wall_torch`, asserts the
+# torch sits at local y=2 against a side wall with its facing stepping toward
+# the box centre, and reads the cell back: `ctl block` for the bare id and a
+# single-cell `ctl blocks` (`state_at`) for the facing property, which
+# `ctl block` does not carry.
+TORCH_READOUT=0
+TORCH_CANDS=()
+analyse_torch_last() { # chunk-label last-text
+    local tlabel=$1 ttext=$2 tn tline tbody tkind _tidx _tboxword trest
+    local tx1 ty1 tz1 tdots tx2 ty2 tz2 tfword tfacing _ttail
+    tn=$(printf '%s\n' "$ttext" | grep -oE 'torches [0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+    [ -n "$tn" ] || tn=0
+    TORCH_READOUT=$((TORCH_READOUT + tn))
+    if [ "$tn" -ge 1 ]; then
+        while IFS= read -r tline; do
+            tbody=${tline#*: }
+            read -r tkind _tidx _tboxword trest <<<"$tbody"
+            trest=${trest//[\[\],]/ }
+            read -r tx1 ty1 tz1 tdots tx2 ty2 tz2 tfword tfacing _ttail <<<"$trest"
+            [ -n "$tfacing" ] || continue
+            case "$tfacing" in south|north|east|west) ;; *) continue ;; esac
+            if [ "$tkind" = branch ]; then
+                TORCH_CANDS+=("$tx1|$ty1|$tz1|$tx2|$ty2|$tz2|$tfacing|$tlabel")
+            fi
+        done < <(printf '%s\n' "$ttext" | grep -E ': branch [0-9]+ box ' || true)
+    fi
+}
+torch_sweep() { # cx1 cx2 cz1 cz2 skip target
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5 target=$6
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_torch_last "$cx,$cz" "$last"
+            if [ "$TORCH_READOUT" -ge "$target" ] && [ "${#TORCH_CANDS[@]}" -ge 1 ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  torches at chunk $cx,$cz: readout=$TORCH_READOUT"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+TORCH_TARGET=$TORCH_MIN
+if [ "$TORCH_TARGET" != 100000 ]; then TORCH_TARGET=3; fi
+torch_sweep 61 67 61 67 0 "$TORCH_TARGET" || true
+if [ "$TORCH_READOUT" -lt "$TORCH_TARGET" ]; then
+    echo "  torches readout=$TORCH_READOUT (target $TORCH_TARGET); widening the sweep"
+    torch_sweep 57 71 57 71 1 "$TORCH_TARGET" || true
+fi
+echo "  torches: readout=$TORCH_READOUT (need >= $TORCH_MIN), branches=${#TORCH_CANDS[@]}, SELFTEST=$SELFTEST"
+[ "$TORCH_READOUT" -ge "$TORCH_MIN" ] \
+    || fail "no placed start's readout carried $TORCH_MIN branch wall torch(es) (readout $TORCH_READOUT)"
+TORCH_CELL=""; TORCH_STATE=""; TORCH_CHUNK=""; TORCH_FACING=""; TORCH_TRIES=0
+for cand in "${TORCH_CANDS[@]}"; do
+    IFS='|' read -r QX1 QY1 QZ1 QX2 QY2 QZ2 QFACING QLABEL <<<"$cand" || true
+    read -r QCX QBZ <<<"${QLABEL/,/ }"
+    go_to_site $((QCX * 16)) $((QBZ * 16))
+    resync $((QCX * 16)) $((QBZ * 16))
+    ctl blocks "$QX1" "$QY1" "$QZ1" "$QX2" "$QY2" "$QZ2" > "$SCRATCH/torch-branch.json"
+    TORCH_TRIES=$((TORCH_TRIES + 1))
+    QN=$(count_of "$SCRATCH/torch-branch.json" minecraft:wall_torch)
+    echo "  branch box [$QX1,$QY1,$QZ1]..[$QX2,$QY2,$QZ2] facing $QFACING at chunk $QLABEL: wall_torch=$QN"
+    [ "$QN" -ge 1 ] || continue
+    Q_POS=$(pos_in_box "$SCRATCH/torch-branch.json" minecraft:wall_torch)
+    read -r QTX QTY QTZ <<<"$(echo "$Q_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+    Q_STATE=$(state_at "$QTX" "$QTY" "$QTZ")
+    Q_ID=$(block_at "$QTX" "$QTY" "$QTZ")
+    echo "ctl block $QTX $QTY $QTZ -> $Q_ID; ctl blocks state -> $Q_STATE (a branch wall torch at chunk $QLABEL)"
+    case "$Q_ID" in
+        minecraft:wall_torch) ;;
+        *) fail "the branch torch cell at $QTX $QTY $QTZ reads $Q_ID" ;;
+    esac
+    # The facing must step from the torch toward the box centre along the
+    # secondary axis (x for a north/south run, z for an east/west run), and
+    # the torch sits at the branch's local y=2 against a side wall.
+    Q_FACING=$(echo "$Q_STATE" | grep -oE 'facing=[a-z]+' | head -1 | cut -d= -f2 || true)
+    case "$QFACING" in
+        north|south) QAXIS=x; QLO=$QX1; QHI=$QX2; QCOORD=$QTX; QPOSF=east; QNEGF=west ;;
+        *) QAXIS=z; QLO=$QZ1; QHI=$QZ2; QCOORD=$QTZ; QPOSF=south; QNEGF=north ;;
+    esac
+    if [ "$((2 * QCOORD))" -lt "$((QLO + QHI))" ]; then QEXPECT=$QPOSF; else QEXPECT=$QNEGF; fi
+    echo "  torch facing=$Q_FACING (expect $QEXPECT toward the centre on the $QAXIS axis, y=$QTY box-min-y=$QY1)"
+    [ "$Q_FACING" = "$QEXPECT" ] \
+        || fail "branch torch at $QTX $QTY $QTZ faces $Q_FACING, not toward the centre ($QEXPECT)"
+    [ "$QTY" -eq $((QY1 + 2)) ] \
+        || fail "branch torch at $QTX $QTY $QTZ is not at local y=2 (box min y $QY1)"
+    TORCH_CELL="$QTX $QTY $QTZ"; TORCH_STATE=$Q_STATE; TORCH_CHUNK=$QLABEL; TORCH_FACING=$Q_FACING
+    break
+done
+[ -n "$TORCH_CELL" ] || fail "no scanned branch box held a minecraft:wall_torch (readout $TORCH_READOUT, tried $TORCH_TRIES branches)"
+echo "  branch torches: readout=$TORCH_READOUT, torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK), SELFTEST=$SELFTEST"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1923,4 +2052,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back"
