@@ -2781,3 +2781,235 @@ the leg red-capable.
 After that: the config file, and the below-floor corridor-leg braces; the biome
 decorations stay `blocked(no-biome-or-feature-placement)` and vanilla
 suppression stays `blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 17 — the branch spawn-rate model: per-position both-sides (0.2.14), 2026-12-11
+
+**Taken from slice 16's `## Next slice`**: *"upstream rolls a branch off **both
+sides of every corridor segment** at `smallShaftSpawnRate` 0.07
+(`BigTunnel.buildSmallShaftsLeft/Right`, per position along the segment), so
+~94 % of starts grow at least one branch; the port rolls once per corridor
+segment, giving ~25 %."* Version **0.2.13 → 0.2.14** at the unchanged pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`),
+`content`/`deep`, LGPL-3.0-only rank 1. No publishing (the orchestrator appends
+green slices to the open request for this id).
+
+### Derivation (upstream, cited before coding)
+
+Shallow clone `YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83` (on disk from earlier slices;
+re-read):
+
+- **Rate:** `ConfigModule.SpawnRates.smallShaftSpawnRate = 0.07`
+  (`ConfigModule.java:29`); already the port's `SMALL_SHAFT_SPAWN_RATE`.
+- **Positions, left:** `buildSmallShaftsLeft` (`BigTunnel.java:699-739`) loops
+  `for (n = 0; n < (pieceLen - 1) - 4; n++)` — with `pieceLen` the segment's
+  24-long main axis (`BigTunnel.java:44-47,146`), `n = 0..=18` (19 positions).
+  Each position draws one `nextFloat()` (`:703`); on `< 0.07` it calls
+  `generateAndAddSmallTunnelPiece(…, chainLength 0)` anchored one block
+  outside the segment's left wall at along-offset `n` (`:708` NORTH case
+  `minX - 1, maxZ - n`), and **after the run returns** advances
+  `n += nextInt(7) + 5` (`:736`), then the loop step — 6..=12 positions.
+  The branch box is five wide along the corridor
+  (`BoundingBoxHelper.boxFromCoordsWithRotation`, YUNGs-API `:28-30`), so in
+  this port's centred frame the head's centre is local along `n + 2` (2..=20);
+  the recorded entrance sits at local `n + 1` (`:710`).
+- **Positions, right:** `buildSmallShaftsRight` (`BigTunnel.java:741-781`)
+  loops `for (n = 5; n < pieceLen; n++)` — `n = 5..=23`, also 19 positions,
+  anchored at `n` from the wall with the five-wide box extending back, i.e.
+  centred `n - 2` (3..=21), entrance at local `n - 3` (`:752`). Same roll,
+  same post-hit spacing draw (`:778`).
+- **Order:** `BigTunnel.addChildren` calls left then right (`:153-154`),
+  after the next-segment recursion and the side rooms (`:129-150`), and each
+  hit's whole run (including its recursive `nextInt(100)` segment rolls,
+  `BetterMineshaftGenerator.java:31`) draws **before** the spacing draw and
+  before the next position's float. A colliding box still spends its
+  segment roll and the spacing draw follows regardless (`:736` is outside
+  the switch).
+- **The 9-total:** each hit starts its own run at `chainLength 0`
+  (`generateAndAddSmallTunnelPiece`, `BetterMineshaftGenerator.java:29-106`);
+  the bound is per run (ninth segment = end-of-chain piece, `:35`), with
+  intersection continuations counted inside it (the port's reserved-slot
+  accounting, slices 10–11). There is no cross-run cap upstream.
+- **Rate arithmetic:** a segment with no branch needs 38 misses
+  (0.93^38 ≈ 6.4 %), so ~93.6 % of **segments** grow a branch (the slice-16
+  proposal's "~94 % of starts" was this per-segment figure); a start of two
+  to four segments with no branch at all is well under 1 %. The port's old
+  model measured **451/2000 = 22.6 %** of starts branched (red run below),
+  against the brief's ~25 % estimate.
+
+### What it adds
+
+- **`runtime::assemble`'s branch slot replaced:** the one
+  `next_f32() < 0.07` + random-side roll per segment is now upstream's two
+  sweeps in order — left centres 2..=20, right centres 3..=21
+  (`SMALL_SHAFT_LEFT/RIGHT_FIRST_CENTRE`, `SMALL_SHAFT_SWEEP_POSITIONS = 19`),
+  one float per position, the run placed whole at a hit, then
+  `centre += next_i32(7) + 5 + 1`. Every other piece rule (roll table,
+  worklist, reserved 9-accounting, openings, room roll after the sweeps) is
+  byte-identical.
+- **`MAX_PIECES` 50 → 302:** the worst legitimate assembly is now
+  1 entrance + 1 tunnel + 4 corridors + 4 segments × 8 runs × 9 pieces
+  (four hits per side at minimum spacing 6 over 19 positions:
+  `MAX_BRANCH_RUNS_PER_SEGMENT`) + 4 rooms + 4 dungeons. Measured assemblies
+  never approach it (below), so the budget bounds a `/place` without
+  truncating a generable start, as before.
+- **Measured distribution** (seeds 0..2000 through `assemble_with`, temp
+  print removed after measuring): **2000/2000 starts grew a branch run,
+  1866/2000 (93.3 %) have a segment straddled on both sides, mean 52.3
+  pieces, max 78, truncated 0**.
+
+**Deviations recorded:** (1) the sweeps themselves are upstream's (positions,
+rate, spacing, left-before-right, run-before-spacing), but the port keeps its
+standing draw order around them: corridor segments are placed sequentially
+with their branches (then the one room roll) instead of upstream's
+depth-first `addChildren` (next segment, rooms, then shafts). Reordering the
+whole chain was out of this slice's scope ("keeping every other piece rule
+identical"); the port's order is deterministic and pinned by its summaries.
+(2) Upstream anchors a head's box corner at `n`; the port's centred
+`piece_box` frame places the same five-wide box centred at `n + 2` / `n - 2`,
+which is the box upstream's helper computes (`maxZ = z + 4` for east).
+No new saved fields: a head is a piece, not piece state.
+
+### Summary strings re-pinned (complete inventory)
+
+Every pinned summary/count the change moved, measured then written:
+
+| Where | Before | After |
+|---|---|---|
+| probe (seed 1274), unit + leg A + header comment | `15 pieces (… branch 6, stairs 2, … room 1, ore deposits 1, … torches 0)` | `59 pieces (entrance 1, corridor 4, branch 38, stairs 7, turns 3, intersections 2, intersections5 0, room 0, ore deposits 4, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 6)` |
+| probe test's kind strings | `stairs 2`, `ore deposits 1`, `branch 6` | `stairs 7`, `ore deposits 4`, `branch 38` |
+| `a_normal_start…` test | seed 75, `16 pieces (… branch 4, stairs 3, …)` | seed **135** (75 draws no room now; 135 keeps room 1 + dungeons 1), `52 pieces (… branch 31, stairs 6, turns 3, intersections 3, … room 1, ore deposits 2, … dungeons 1, … minecarts 2, torches 7)` |
+| `a_corridor_opens_its_wall…` | seed 320 | seed **135** (320 draws no room) |
+| `a_small_budget…` | `TestRandom` seed 7 | seed **5** (prefix equality incl. openings holds there; measured, not assumed) |
+| e2e leg A | `EXPECTED_PIECES=15` (SELFTEST=2 → 16; header comment) | `59` (SELFTEST=2 → 60) |
+
+The three older sweep tests that counted **consecutive** run pieces as one
+run (intersection4, intersection5, end-piece totals) and the two contiguity
+sweeps that cleared predecessors only on non-run pieces now group by run
+**heads** — a piece one block outside a corridor wall, running outward,
+overlapping the segment (`run_head_corridor`, the same predicate leg R
+parses in game). The 9-segment assertion per run is unchanged; only its
+scoping to one run is correct now that a segment starts several.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/spawnrate-red.log`, remote runner,
+exit 101 ×2): `a_seed_sweep_finds_a_corridor_segment_straddled_by_branches_on_both_sides`
+(*"no seed in 0..2000 straddled one corridor segment…"* — impossible by
+construction on one roll per segment, and it also asserts every run stays
+within the 9-total) and
+`branch_yield_over_a_seed_sweep_matches_the_per_position_rate`
+(*"only 451/2000 starts grew a branch run"*). Green: **66 passed, 0 failed**
+(the two new tests; the probe's `stairs 7` keeps leg A's `stairs [1-9]`
+assertion honest without touching it).
+
+### Harness defects fixed while gating (leg anchors re-derived, thresholds untouched)
+
+- **Leg G's wave bound.** The first default run failed at leg G: sweep 1
+  found `iron_bars=3 crafting_table=0`, sweep 2 (which replaces the scan
+  files) found `iron_bars=0 crafting_table=1`, and the 2-wave bound expired
+  — the pairing must hold in one sweep, so the bound is now 4 waves. Same
+  `>= 1` of each assertion, same-sweep readbacks.
+- **Leg P's room pairing.** The second default run failed at leg P: with
+  branch-heavy starts the cart sweep reaches its target after ~6 placements,
+  so only 4 room starts were collected, and none paired a coal furnace with
+  its independent 1-in-4 barrel in one 16×16 column. The leg now collects 8
+  room starts, and for a coal furnace whose column has no barrel it checks
+  the neighbouring columns (brick-floor signature required) — the room is
+  10×5 with the barrel seven cells from the furnaces, so a pair can straddle
+  a column edge. The furnace-coal and barrel readbacks are unchanged.
+  (First default run kept as `e2e-spawnrate-default.log`'s predecessor —
+  overwritten by the green reruns at the same path, as in slices 9–16; the
+  two failures are recorded here and in this section's text.)
+- **Leg R's parser** was verified offline before the game runs
+  (`spawnrate-parser-probe.log`: positive synthetic `FOUND=1`, negative
+  `FOUND=0`); the first probe draft swapped the adjacency/overlap axes and
+  found 0 on the positive case, which the probe caught before any game run.
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every compile/test/package/e2e step — remote-forwarded — except two scoped local steps: `cargo fmt --manifest-path` (the remote runner does not pull source edits back) and the `launcher-game.sh build` game build (the slice-13–16 local shape; one retry past another agent's native-build lock, attempt 3 green))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **66 passed, 0 failed** (red in `spawnrate-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **114,409 B**, SHA-256 `2771513abcea3e2ce57a1262f09ca06cf24fa7b607fd7d6b7ccb8388f250cb0b`, **42 entries**, version **0.2.14** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (114,409 B / `2771513a…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 66-test run is in `spawnrate-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/spawnrate-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–R) | **PASS + `E2E EXIT:0`** (`e2e-spawnrate-default.log`): leg R found a straddled segment at the first placement (chunk 61,61, corridor facing north `[975,4,905]..[983,11,928]`); east head `[984,4,911]..[991,8,915]` scanned `oak_planks=79 rail=2`, `ctl block 986 5 913 -> minecraft:rail` |
+| e2e `SELFTEST=14` | **FAIL + `E2E EXIT:1`** (`e2e-spawnrate-selftest14.log`): demanded 100000 both-sides segments; both sweeps found **432** — `FAIL: no placed start showed a 100000 corridor segment straddled by branches on both sides (found 432)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-spawnrate-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table all 0 in the site column |
+| prior legs | A–Q green in the same default run (probe readout `59 pieces`, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner, intersections I4/I5, ore/zombie, dungeon, surface tunnel, minecart selector, branch torches all re-asserted) |
+
+Leg R verbatim (default run):
+
+```
+== R: a corridor segment straddled by branch heads on both sides (per-position sweeps) ==
+  chunk 61,61: bettermineshafts: last start chunk 61,61 at [979, 4, 979] -> 49 pieces (entrance 1, corridor 4, branch 34, stairs 3, turns 3, intersections 0, intersections5 0, room 0, ore deposits 4, zombie rooms 0, dungeons 0, tunnels 0, minecarts 3, torches 3)
+  straddled segments at chunk 61,61: found=1
+  both-sides segments: found=1 (need >= 1), chunk 61,61 corridor facing north box 975 4 905 983 11 928, SELFTEST=0
+  straddle head (branch facing east at chunk 61,61) box [984,4,911]..[991,8,915]: oak_planks=79 rail=2 powered_rail=0
+ctl block 986 5 913 -> minecraft:rail (inside the branch head straddling corridor facing north at chunk 61,61)
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+No screenshot was taken this slice: the claim is about parsed piece boxes
+and scanned block counts, and the parsed `ctl blocks` numbers are the
+evidence (stated per the vision ruling). Leg R's parser was verified
+offline against synthetic readouts before the game runs (above).
+
+### Changelog — 0.2.14
+
+- **New:** upstream's branch spawn-rate model — branches roll off **both
+  sides of every corridor segment at 0.07 per position** (19 left + 19 right
+  centred positions, spacing draw after each hit's run), replacing the
+  per-segment single roll. Measured: every start now grows a branch
+  (2000/2000 seeds; was 451/2000) and 93.3 % straddle a segment on both
+  sides. `MAX_PIECES` raised to the new worst legitimate assembly (302).
+- **Fixed (harness):** leg G's wave bound (2 → 4, same-sweep pairing) and
+  leg P's room collection (4 → 8 starts, neighbouring-column barrel check),
+  both exposed by the branch-heavy layouts. No assertion threshold changed.
+- **Known gaps** unchanged apart from the spawn model: the config file
+  (defaults compiled in), below-floor corridor-leg braces; biome decorations
+  stay `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+  `blocked(no-disable-vanilla-structure-hook)`.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **branch spawn-rate model (per-position both-sides)** | tested — unit sweeps (both-sides straddle off one segment within the per-run 9-total; branch yield 2000/2000 vs the old model's 451/2000, red first); leg R: corridor box + opposite-wall heads parsed from `/bettermineshafts last`, head box scanned with `ctl blocks`, one rail cell read back with `ctl block`; `SELFTEST=14` counterfactual FAIL (432 straddles seen vs 100000 demanded) |
+| config file, below-floor braces | not ported — next families (below) |
+| biome decorations | blocked — `blocked(no-biome-or-feature-placement)` |
+| vanilla mineshaft suppression | blocked — `blocked(no-disable-vanilla-structure-hook)` |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+**The config file** — from slice 17's gaps: *"the config file (defaults
+compiled in)"*. Upstream's `ConfigModule` defaults (`ConfigModule.java:4-36`:
+`minY -55` / `maxY 30`, every `SpawnRates` value this port compiles in as
+consts, the ore weights, `smallShaftPieceChainLength = 9`) are read from a
+mod config file upstream; the port has no equivalent, so a user cannot
+re-rate anything. It fits `content`/`deep`: thread the rates through
+`LayoutRequest` the way `leg_variant` already threads (pure `runtime.rs`,
+no new saved fields — a rate changes generation, not saved pieces), gated
+first on whatever config-reading surface the pin offers at generation time.
+The fail-capable assertions: (unit) a seed sweep over `assemble` with a
+non-default request (e.g. `smallShaftSpawnRate = 0` and `= 1`) shows zero
+branch heads / a head at every enumerated position respectively, with the
+default request reproducing today's summaries byte-for-byte; (in game)
+place `bettermineshafts:mineshaft_oak` and assert `/bettermineshafts last`
+reports the configured rate's effect (branch-head count over the sweep
+parsed from the readout) with one branch cell read back — or, if the pin
+has no config-read surface, record `blocked(<symbol>)` with the same sweep
+as the unit evidence. `SELFTEST=15` demanding an impossible count keeps the
+leg red-capable.
+
+After that: the below-floor corridor-leg braces; the biome decorations stay
+`blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+`blocked(no-disable-vanilla-structure-hook)`.

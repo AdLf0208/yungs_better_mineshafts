@@ -1,6 +1,6 @@
 id = "bettermineshafts"
 name = "YUNG's Better Mineshafts"
-version = "0.2.13"
+version = "0.2.14"
 description = """YUNG's Better Mineshafts 5.1.1 for Horizon: the mod's own mineshaft geometry, generated in
 Rust behind an SDK structure type. The jar has no templates at all (0 .nbt, 0 pools, 0 processor
 lists) — its mineshaft is a Java structure type that builds ten piece classes in code — so this

@@ -53,7 +53,7 @@ rail lines, workstation-room furnaces with coal and a loot barrel).
 ## Layout
 
 ```
-horizon-mod.toml    the manifest (id, version 0.2.13, api 0.2, [native] pins)
+horizon-mod.toml    the manifest (id, version 0.2.14, api 0.2, [native] pins)
 Cargo.toml          the crate (depends on the fetched SDK's horizon-mod-api)
 src/lib.rs          the one #[mod_api::horizon_mod] impl Hooks
 src/runtime.rs      the pure layout logic and its tests (no mod_api type)

@@ -11,7 +11,7 @@
 #
 #   A. the readout: `/bettermineshafts status` answers the structure id, the four
 #      required biomes (+3 optional) and the deterministic probe
-#      `15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0)` — the numbers
+#      `59 pieces (entrance 1, corridor 4, branch 38, stairs 7, turns 3, intersections 2, intersections5 0, room 0, ore deposits 4, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 6)` — the numbers
 #      `cargo test` pins in `src/runtime.rs::probe`, stairs and turns included.
 #   B. the carried structure set starts: `/locate structure
 #      bettermineshafts:mineshaft_oak` finds a site, while an id the mod does not
@@ -55,7 +55,7 @@
 #                  which proves leg C's blocks came from this package.
 #   SELFTEST=1     leg F with a corrupted brick-floor expectation (1000 cells
 #                  instead of 30), which a placed room cannot satisfy: FAIL + EXIT:1.
-#   SELFTEST=2     leg A with a corrupted expectation (16 pieces instead of 15) —
+#   SELFTEST=2     leg A with a corrupted expectation (60 pieces instead of 59) —
 #                  the earlier counterfactual, kept so the readout stays fail-capable.
 #   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
 #                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
@@ -130,6 +130,16 @@
 #      the box centre, and reads the cell back (`ctl block` bare id, `state_at`
 #      full state — `ctl block` carries no properties).
 #   SELFTEST=13   leg Q demanding an impossible torch count (100000): FAIL + EXIT:1.
+#   R. the branch spawn-rate model (0.2.14): upstream rolls a branch off BOTH
+#      sides of every corridor segment at `smallShaftSpawnRate` 0.07 per
+#      position (`BigTunnel.buildSmallShaftsLeft/Right`, `BigTunnel.java:699-782`),
+#      so one segment can carry branch heads on opposite walls — impossible
+#      under the port's old one-roll-per-segment model. The leg parses
+#      `/bettermineshafts last` for a corridor whose wall is straddled by a
+#      run head on each side (heads sit one block outside the corridor wall,
+#      running outward, overlapping the segment), scans a head's box with
+#      `ctl blocks`, and reads one cell back with `ctl block`.
+#   SELFTEST=14   leg R demanding an impossible both-sides count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -393,8 +403,8 @@ launch bettermineshafts "$GAME"
 say "A: /bettermineshafts status"
 STATUS=$(ctl command "/bettermineshafts status" | chat_all)
 echo "$STATUS"
-EXPECTED_PIECES=15
-[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=16
+EXPECTED_PIECES=59
+[ "$SELFTEST" = 2 ] && EXPECTED_PIECES=60
 # Leg F's counterfactual: no placed room writes 1000 brick cells, so SELFTEST=1 fails there.
 ROOM_BRICK_MIN=30
 [ "$SELFTEST" = 1 ] && ROOM_BRICK_MIN=1000
@@ -432,6 +442,9 @@ MINECART_MIN=1
 # Leg Q's counterfactual: no placed start carries 100000 branch wall torches.
 TORCH_MIN=1
 [ "$SELFTEST" = 13 ] && TORCH_MIN=100000
+# Leg R's counterfactual: no placed start shows 100000 both-sides straddles.
+BOTH_SIDES_MIN=1
+[ "$SELFTEST" = 14 ] && BOTH_SIDES_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -766,7 +779,7 @@ BRICK_CHECK=$(sum_count minecraft:stone_bricks "${DECOR_FILES[@]}")
 echo "  sweep 0: iron_bars=$IRON_N crafting_table=$CRAFT_N stone_bricks=$BRICK_CHECK (reader sanity)"
 [ "$BRICK_CHECK" -ge 1 ] || fail "the column sweep cannot see even the room's bricks: harness broken"
 WAVE=0
-while { [ "$IRON_N" -lt 1 ] || [ "$CRAFT_N" -lt 1 ]; } && [ "$WAVE" -lt 2 ]; do
+while { [ "$IRON_N" -lt 1 ] || [ "$CRAFT_N" -lt 1 ]; } && [ "$WAVE" -lt 4 ]; do
     WAVE=$((WAVE + 1))
     for cx in 61 62 63 64 65 66 67; do
         for cz in 61 62 63 64 65 66 67; do
@@ -1838,7 +1851,7 @@ done
 # The room's general payloads: sweep room-bearing starts (the cart sweep may
 # have stopped before one), then scan their brick-floor columns for a furnace
 # holding coal and the room's loot barrel.
-if [ "${#ROOM_CHUNKS[@]}" -lt 4 ]; then
+if [ "${#ROOM_CHUNKS[@]}" -lt 8 ]; then
     ROOM_CHUNKS=()
     room_sweep() { # cx1 cx2 cz1 cz2 skip
         local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
@@ -1859,7 +1872,7 @@ if [ "${#ROOM_CHUNKS[@]}" -lt 4 ]; then
                 esac
                 last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
                 analyse_cart_last "$cx,$cz" "$last"
-                if [ "${#ROOM_CHUNKS[@]}" -ge 4 ]; then
+                if [ "${#ROOM_CHUNKS[@]}" -ge 8 ]; then
                     echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
                     return 0
                 fi
@@ -1907,10 +1920,36 @@ for rlabel in "${ROOM_CHUNKS[@]}"; do
                 if [ "${F_COAL:-0}" -ge 1 ]; then
                     # The barrel is its own one-in-four roll per room: a room
                     # whose furnace drew coal can still have missed its barrel,
-                    # so keep sweeping rooms until one column holds both.
+                    # so keep sweeping rooms until one holds both. The room is
+                    # 10 wide x 5 deep with its barrel seven cells from the
+                    # furnaces, so the pair can straddle a chunk-column edge:
+                    # check the neighbouring columns (brick-floor signature
+                    # required there too) before moving to the next room.
                     if [ "$BARRELS" -lt 1 ]; then
-                        echo "  furnace at $FX $FY $FZ holds coal but its column has no loot barrel; trying the next room"
-                        continue
+                        NB_FX=$(( (FX / 16) * 16 )); NB_FZ=$(( (FZ / 16) * 16 ))
+                        for NOX in $((NB_FX - 16)) $NB_FX $((NB_FX + 16)); do
+                            [ -n "$BARREL_CELL" ] && break
+                            for NOZ in $((NB_FZ - 16)) $NB_FZ $((NB_FZ + 16)); do
+                                box "$NOX" "$NOZ" "$SCRATCH/room-neighbour.json"
+                                NB_BRICKS=$(( $(count_of "$SCRATCH/room-neighbour.json" minecraft:stone_bricks) + $(count_of "$SCRATCH/room-neighbour.json" minecraft:mossy_stone_bricks) + $(count_of "$SCRATCH/room-neighbour.json" minecraft:cracked_stone_bricks) ))
+                                NB_BARRELS=$(count_of "$SCRATCH/room-neighbour.json" minecraft:barrel)
+                                if [ "$NB_BRICKS" -ge 30 ] && [ "$NB_BARRELS" -ge 1 ]; then
+                                    NB_POS=$(pos_in_box "$SCRATCH/room-neighbour.json" minecraft:barrel)
+                                    read -r NBX NBY NBZ <<<"$(echo "$NB_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+                                    NB_STATE=$(block_at "$NBX" "$NBY" "$NBZ")
+                                    echo "ctl block $NBX $NBY $NBZ -> $NB_STATE (the workstation room's loot barrel in the neighbouring column of furnace $FX $FY $FZ at chunk $rlabel)"
+                                    case "$NB_STATE" in
+                                        minecraft:barrel*) BARREL_CELL="$NBX $NBY $NBZ" ;;
+                                        *) echo "  neighbouring barrel cell reads $NB_STATE; listed but not claimed" ;;
+                                    esac
+                                    break
+                                fi
+                            done
+                        done
+                        if [ -z "$BARREL_CELL" ]; then
+                            echo "  furnace at $FX $FY $FZ holds coal but neither its column nor its neighbours hold a loot barrel; trying the next room"
+                            continue
+                        fi
                     fi
                     FURNACE_CELL="$FX $FY $FZ"; COAL_N=$F_COAL; FURNACE_CHUNK=$rlabel
                     if [ "$BARRELS" -ge 1 ]; then
@@ -2044,6 +2083,157 @@ done
 [ -n "$TORCH_CELL" ] || fail "no scanned branch box held a minecraft:wall_torch (readout $TORCH_READOUT, tried $TORCH_TRIES branches)"
 echo "  branch torches: readout=$TORCH_READOUT, torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK), SELFTEST=$SELFTEST"
 
+say "R: a corridor segment straddled by branch heads on both sides (per-position sweeps)"
+# `/bettermineshafts last` prints every corridor box and every run piece's
+# box. A run head is a run piece running perpendicular to a corridor, one
+# block outside its side wall, overlapping the segment along its length —
+# only a head can touch the wall that way (later segments start one block
+# past an earlier run piece). A segment is straddled when heads hang off
+# BOTH walls: impossible under one roll per segment, routine under
+# upstream's per-position both-sides sweeps (`BigTunnel.java:699-782`).
+STRADDLE_FOUND_N=0; STRADDLE_CHUNK=""; STRADDLE_CORRIDOR_BOX=""; STRADDLE_CORRIDOR_FACING=""
+STRADDLE_HEAD_CANDS=()
+analyse_straddle_last() { # chunk-label last-text
+    local rlabel=$1 rtext=$2 rline rbody rkind _ridx _rbw rrest
+    local rx1 ry1 rz1 rdots rx2 ry2 rz2 rfword rfacing _rtail
+    local -a s_corr_box=() s_corr_facing=() s_corr_pos=() s_corr_neg=() s_corr_posbox=() s_corr_negbox=() s_corr_done=()
+    while IFS= read -r rline; do
+        rbody=${rline#*: }
+        read -r rkind _ridx _rbw rrest <<<"$rbody"
+        rrest=${rrest//[\[\],]/ }
+        read -r rx1 ry1 rz1 rdots rx2 ry2 rz2 rfword rfacing _rtail <<<"$rrest"
+        [ -n "$rfacing" ] || continue
+        case "$rfacing" in south|north|east|west) ;; *) continue ;; esac
+        s_corr_box+=("$rx1 $ry1 $rz1 $rx2 $ry2 $rz2")
+        s_corr_facing+=("$rfacing")
+        s_corr_pos+=(0); s_corr_neg+=(0); s_corr_posbox+=(""); s_corr_negbox+=(""); s_corr_done+=(0)
+    done < <(printf '%s\n' "$rtext" | grep -E ': corridor [0-9]+ box ' || true)
+    while IFS= read -r rline; do
+        rbody=${rline#*: }
+        read -r rkind _ridx _rbw rrest <<<"$rbody"
+        rrest=${rrest//[\[\],]/ }
+        read -r rx1 ry1 rz1 rdots rx2 ry2 rz2 rfword rfacing _rtail <<<"$rrest"
+        [ -n "$rfacing" ] || continue
+        case "$rfacing" in south|north|east|west) ;; *) continue ;; esac
+        local paxis pmin pmax
+        case "$rfacing" in
+            south|north) paxis=2; pmin=$rz1; pmax=$rz2 ;;
+            *) paxis=0; pmin=$rx1; pmax=$rx2 ;;
+        esac
+        local ci=0
+        while [ "$ci" -lt "${#s_corr_box[@]}" ]; do
+            local cbox c_facing caxis cx1 cy1 cz1 cx2 cy2 cz2 cmin cmax head=0
+            cbox=${s_corr_box[$ci]}; c_facing=${s_corr_facing[$ci]}
+            case "$c_facing" in
+                south|north) caxis=2 ;;
+                *) caxis=0 ;;
+            esac
+            if [ "$paxis" != "$caxis" ]; then
+                read -r cx1 cy1 cz1 cx2 cy2 cz2 <<<"$cbox"
+                # Adjacency is on the piece's axis (the corridor's secondary
+                # axis), tested against the corridor's extent on that axis.
+                if [ "$paxis" = 2 ]; then cmin=$cz1; cmax=$cz2; else cmin=$cx1; cmax=$cx2; fi
+                # Overlap is tested on the corridor's main axis: the piece's
+                # span there must meet the corridor's own span.
+                local overlap=0
+                if [ "$caxis" = 2 ]; then
+                    [ "$rz1" -le "$cz2" ] && [ "$rz2" -ge "$cz1" ] && overlap=1
+                else
+                    [ "$rx1" -le "$cx2" ] && [ "$rx2" -ge "$cx1" ] && overlap=1
+                fi
+                case "$rfacing" in
+                    south|east) [ "$pmin" = $((cmax + 1)) ] && head=1 ;;
+                    *) [ "$pmax" = $((cmin - 1)) ] && head=1 ;;
+                esac
+                if [ "$head" = 1 ] && [ "$overlap" = 1 ]; then
+                    case "$rfacing" in
+                        south|east)
+                            s_corr_pos[$ci]=1
+                            [ -z "${s_corr_posbox[$ci]}" ] && s_corr_posbox[$ci]="$rx1 $ry1 $rz1 $rx2 $ry2 $rz2 $rfacing $rkind $rlabel"
+                            ;;
+                        *)
+                            s_corr_neg[$ci]=1
+                            [ -z "${s_corr_negbox[$ci]}" ] && s_corr_negbox[$ci]="$rx1 $ry1 $rz1 $rx2 $ry2 $rz2 $rfacing $rkind $rlabel"
+                            ;;
+                    esac
+                    if [ "${s_corr_pos[$ci]}" = 1 ] && [ "${s_corr_neg[$ci]}" = 1 ] && [ "${s_corr_done[$ci]}" = 0 ]; then
+                        s_corr_done[$ci]=1
+                        STRADDLE_FOUND_N=$((STRADDLE_FOUND_N + 1))
+                        if [ -z "$STRADDLE_CHUNK" ]; then
+                            STRADDLE_CHUNK=$rlabel; STRADDLE_CORRIDOR_BOX=$cbox; STRADDLE_CORRIDOR_FACING=$c_facing
+                            STRADDLE_HEAD_CANDS+=("${s_corr_posbox[$ci]}" "${s_corr_negbox[$ci]}")
+                        fi
+                    fi
+                fi
+            fi
+            ci=$((ci + 1))
+        done
+    done < <(printf '%s\n' "$rtext" | grep -E ': (branch|stair|turn|intersection|intersection5) [0-9]+ box ' || true)
+}
+straddle_sweep() { # cx1 cx2 cz1 cz2 skip_inner(0|1)
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_straddle_last "$cx,$cz" "$last"
+            if [ "$STRADDLE_FOUND_N" -ge "$BOTH_SIDES_MIN" ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  straddled segments at chunk $cx,$cz: found=$STRADDLE_FOUND_N"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+if ! straddle_sweep 61 67 61 67 0; then
+    echo "  both-sides segments seen=$STRADDLE_FOUND_N (need >= $BOTH_SIDES_MIN); widening the sweep"
+    straddle_sweep 57 71 57 71 1 || true
+fi
+echo "  both-sides segments: found=$STRADDLE_FOUND_N (need >= $BOTH_SIDES_MIN), chunk $STRADDLE_CHUNK corridor facing $STRADDLE_CORRIDOR_FACING box $STRADDLE_CORRIDOR_BOX, SELFTEST=$SELFTEST"
+[ "$STRADDLE_FOUND_N" -ge "$BOTH_SIDES_MIN" ] \
+    || fail "no placed start showed a $BOTH_SIDES_MIN corridor segment straddled by branches on both sides (found $STRADDLE_FOUND_N)"
+[ -n "$STRADDLE_CHUNK" ] || fail "no straddled corridor segment was recorded to scan"
+read -r RCX2 RCZ2 <<<"${STRADDLE_CHUNK/,/ }"
+go_to_site $((RCX2 * 16)) $((RCZ2 * 16))
+resync $((RCX2 * 16)) $((RCZ2 * 16))
+STRADDLE_CELL=""; STRADDLE_HEAD_DESC=""
+for cand in "${STRADDLE_HEAD_CANDS[@]}"; do
+    read -r HX1 HY1 HZ1 HX2 HY2 HZ2 HFACING HKIND HLABEL <<<"$cand"
+    ctl blocks "$HX1" "$HY1" "$HZ1" "$HX2" "$HY2" "$HZ2" > "$SCRATCH/straddle-head.json"
+    H_PLANKS=$(count_of "$SCRATCH/straddle-head.json" minecraft:oak_planks)
+    H_RAILS=$(count_of "$SCRATCH/straddle-head.json" minecraft:rail)
+    H_POWERED=$(count_of "$SCRATCH/straddle-head.json" minecraft:powered_rail)
+    echo "  straddle head ($HKIND facing $HFACING at chunk $HLABEL) box [$HX1,$HY1,$HZ1]..[$HX2,$HY2,$HZ2]: oak_planks=$H_PLANKS rail=$H_RAILS powered_rail=$H_POWERED"
+    H_POS=$(pos_in_box "$SCRATCH/straddle-head.json" minecraft:rail)
+    if [ "$H_POS" = null ]; then H_POS=$(pos_in_box "$SCRATCH/straddle-head.json" minecraft:powered_rail); fi
+    if [ "$H_POS" = null ]; then H_POS=$(pos_in_box "$SCRATCH/straddle-head.json" minecraft:oak_planks); fi
+    [ "$H_POS" != null ] || continue
+    [ "$H_PLANKS" -ge 5 ] || [ $((H_RAILS + H_POWERED)) -ge 1 ] || continue
+    read -r H_CELL_X H_CELL_Y H_CELL_Z <<<"$(echo "$H_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+    H_STATE=$(block_at "$H_CELL_X" "$H_CELL_Y" "$H_CELL_Z")
+    echo "ctl block $H_CELL_X $H_CELL_Y $H_CELL_Z -> $H_STATE (inside the $HKIND head straddling corridor facing $STRADDLE_CORRIDOR_FACING at chunk $HLABEL)"
+    case "$H_STATE" in
+        minecraft:rail*|minecraft:powered_rail*|minecraft:oak_planks*) ;;
+        *) continue ;;
+    esac
+    STRADDLE_CELL="$H_CELL_X $H_CELL_Y $H_CELL_Z"; STRADDLE_HEAD_DESC="$HKIND facing $HFACING at chunk $HLABEL"
+    break
+done
+[ -n "$STRADDLE_CELL" ] || fail "no scanned straddle head box held its rail/planks to read back"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -2052,4 +2242,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back; both-sides straddle at chunk $STRADDLE_CHUNK (corridor facing $STRADDLE_CORRIDOR_FACING, $STRADDLE_HEAD_DESC, cell $STRADDLE_CELL, found $STRADDLE_FOUND_N) read back"

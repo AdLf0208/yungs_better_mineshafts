@@ -41,6 +41,30 @@ pub const WORKSTATION_SPAWN_RATE: f32 = 0.025;
 /// four blocks below itself.
 pub const WORKSTATION_DUNGEON_SPAWN_RATE: f32 = 0.25;
 pub const SMALL_SHAFT_SPAWN_RATE: f32 = 0.07;
+/// `BigTunnel.buildSmallShaftsLeft` (`BigTunnel.java:702`): the left sweep
+/// enumerates `n = 0..(pieceLen - 1) - 4` for a 24-long segment (19 positions)
+/// and anchors each branch at `min + n` along the corridor, five wide — so
+/// its centred position in this port's frame is `n + 2`, i.e. 2..=20.
+pub const SMALL_SHAFT_LEFT_FIRST_CENTRE: i32 = 2;
+/// `BigTunnel.buildSmallShaftsRight` (`BigTunnel.java:744`): the right sweep
+/// enumerates `n = 5..pieceLen` (also 19 positions) anchored at `n - 2`
+/// centred, i.e. 3..=21 — the same 19-position sweep shifted one position
+/// further along than the left's.
+pub const SMALL_SHAFT_RIGHT_FIRST_CENTRE: i32 = 3;
+/// Positions enumerated per side per corridor segment: left
+/// `(24 - 1) - 4 = 19` (`BigTunnel.java:702`), right `24 - 5 = 19` (`:744`).
+pub const SMALL_SHAFT_SWEEP_POSITIONS: i32 = 19;
+/// The smallest advance after a hit: upstream adds `nextInt(7) + 5` inside
+/// the hit branch (`BigTunnel.java:736,778`) and the loop step adds one
+/// more, so the next candidate is 6..=12 positions on.
+pub const SMALL_SHAFT_HIT_MIN_ADVANCE: i32 = 6;
+/// The most branch runs one side of one segment can start: positions span
+/// 19 values at a minimum spacing of [`SMALL_SHAFT_HIT_MIN_ADVANCE`], so
+/// hits at relative 0, 6, 12, 18 — four per side, eight per segment. This
+/// only sizes [`MAX_PIECES`]; collisions prune most of them in practice.
+pub const MAX_BRANCH_RUNS_PER_SEGMENT: usize = 2
+    * ((SMALL_SHAFT_SWEEP_POSITIONS + SMALL_SHAFT_HIT_MIN_ADVANCE - 1)
+        / SMALL_SHAFT_HIT_MIN_ADVANCE) as usize;
 pub const COBWEB_SPAWN_RATE: f32 = 0.15;
 /// `ConfigModule.SpawnRates` minecart rates (`ConfigModule.java:31-34`), per
 /// centre-line cell of the corridor/branch the cart stands on:
@@ -137,12 +161,14 @@ pub const MAX_CORRIDOR_DEPTH: i32 = 3;
 /// The most pieces one start may emit. A start is meant to be a mine, not a level: the main
 /// corridor is bounded by [`MAX_CORRIDOR_DEPTH`] upstream, and the branches are measured against
 /// this budget so a single `/place` cannot walk an unbounded piece tree. The budget is the worst
-/// legitimate assembly the loops below can emit — one entrance, four corridor segments
-/// (`depth` 0..=`MAX_CORRIDOR_DEPTH`), a nine-segment branch and one room hanging off each,
-/// plus one side-room dungeon below each such room and the one surface tunnel out of
-/// the shaft's top —
+/// legitimate assembly the loops below can emit — one entrance, the one surface tunnel out of
+/// the shaft's top, four corridor segments (`depth` 0..=`MAX_CORRIDOR_DEPTH`), and per segment
+/// up to [`MAX_BRANCH_RUNS_PER_SEGMENT`] branch runs of [`MAX_BRANCH_SEGMENTS`] segments each
+/// (the per-position both-sides sweeps of slice 17), plus one room hanging off each segment
+/// and one side-room dungeon below each such room —
 /// so it bounds a `/place` without ever truncating a start upstream could generate.
-pub const MAX_PIECES: usize = 1 + 4 + 4 * 9 + 4 + 4 + 1;
+pub const MAX_PIECES: usize =
+    1 + 1 + 4 + 4 * MAX_BRANCH_RUNS_PER_SEGMENT * MAX_BRANCH_SEGMENTS + 4 + 4;
 /// The straight run of a branch corridor, in segments: upstream's
 /// `smallShaftPieceChainLength = 9` (`ConfigModule.java:36`), past which
 /// `generateAndAddSmallTunnelPiece` places its end-of-chain piece instead of another tunnel
@@ -1148,223 +1174,241 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             break;
         };
 
-        // A branch hangs off one side wall, a run of at most
-        // [`SMALL_SHAFT_PIECE_CHAIN_LENGTH`] segments in total (upstream places its
-        // end-of-chain piece there). The run is a pending-segment worklist, not a
-        // linear chain: a straight segment, a stair and a turn each enqueue the one
-        // segment after them (a turn along its exit facing,
-        // `SmallTunnelTurn.addChildren:87-101`; a stair four blocks higher), while
-        // an intersection4 enqueues three — straight and both sides at `minY + 3`
-        // (`LayeredIntersection4.addChildren:93-95`) — while an intersection5
-        // enqueues four, both sides at `minY` and both sides at `minY + 5`
-        // (`LayeredIntersection5.addChildren:90-93`). The queue is breadth-first, so
-        // an intersection's continuations are placed before any deeper
-        // descendants, and `run_segments` bounds the run as a whole: continuations
-        // count towards the 9, as slice 8's bound did for a linear run. With no
-        // intersection queued this is exactly the old linear loop — one pending
-        // segment at a time, the same draws in the same order.
-        if random.next_f32() < SMALL_SHAFT_SPAWN_RATE {
-            let side = if random.next_i32(2) == 0 {
-                right_of(request.facing)
-            } else {
-                left_of(request.facing)
-            };
-            let mut branch_near = offset_off_wall(&bounds, request.facing, side);
-            branch_near[1] = floor_y;
-            let mut pending: std::collections::VecDeque<PendingSegment> =
-                std::collections::VecDeque::new();
-            pending.push_back(PendingSegment {
-                near: branch_near,
-                facing: side,
-                chain: 0,
-                first: true,
-                reserved: false,
-            });
-            let mut run_segments = 0_usize;
-            let mut reserved = 0_usize;
-            while let Some(segment) = pending.pop_front() {
-                if segment.reserved {
-                    reserved -= 1;
-                } else if run_segments + reserved >= MAX_BRANCH_SEGMENTS
-                    || segment.chain >= MAX_BRANCH_SEGMENTS
-                {
-                    // A plain successor with no slot left in the run's total
-                    // (the reserved continuations keep theirs) spawns nothing.
+        // Branches hang off both side walls, rolled per position along the
+        // segment (upstream `BigTunnel.buildSmallShaftsLeft/Right`,
+        // `BigTunnel.java:699-782`, called left then right from
+        // `BigTunnel.addChildren:153-154`): each sweep enumerates 19 centred
+        // positions (`SMALL_SHAFT_SWEEP_POSITIONS`), one `nextFloat` against
+        // [`SMALL_SHAFT_SPAWN_RATE`] per position, and a hit places its whole
+        // run before the sweep's spacing draw advances it 6..=12 positions.
+        // A hit is a run of at most [`SMALL_SHAFT_PIECE_CHAIN_LENGTH`]
+        // segments in total (upstream places its end-of-chain piece there).
+        // The run is a pending-segment worklist, not a linear chain: a
+        // straight segment, a stair and a turn each enqueue the one segment
+        // after them (a turn along its exit facing,
+        // `SmallTunnelTurn.addChildren:87-101`; a stair four blocks higher),
+        // while an intersection4 enqueues three — straight and both sides at
+        // `minY + 3` (`LayeredIntersection4.addChildren:93-95`) — while an
+        // intersection5 enqueues four, both sides at `minY` and both sides at
+        // `minY + 5` (`LayeredIntersection5.addChildren:90-93`). The queue is
+        // breadth-first, so an intersection's continuations are placed before
+        // any deeper descendants, and `run_segments` bounds the run as a
+        // whole: continuations count towards the 9. With no intersection
+        // queued this is exactly the old linear loop — one pending segment
+        // at a time, the same draws in the same order.
+        for (side, first_centre) in [
+            (left_of(request.facing), SMALL_SHAFT_LEFT_FIRST_CENTRE),
+            (right_of(request.facing), SMALL_SHAFT_RIGHT_FIRST_CENTRE),
+        ] {
+            let mut centre = first_centre;
+            while centre < first_centre + SMALL_SHAFT_SWEEP_POSITIONS {
+                if random.next_f32() >= SMALL_SHAFT_SPAWN_RATE {
+                    centre += 1;
                     continue;
                 }
-                let chain = segment.chain;
-                // `generateAndAddSmallTunnelPiece`'s roll order
-                // (`BetterMineshaftGenerator.java:63-103`): an intersection4 at
-                // `>= 90` past the third segment and before the last two, then a
-                // stair at `>= 80`, then a turn at `>= 70` past the third segment,
-                // then an intersection5 at `>= 60` past the third segment and
-                // before the last two (`:87-94`), else a straight branch. An
-                // intersection additionally needs room for itself and its
-                // continuations inside the run's total bound — itself + 3 for
-                // intersection4, itself + 4 for intersection5; otherwise the
-                // roll falls through exactly as upstream's `else if` chain does
-                // when its guard fails. Upstream's turn has no last-segment
-                // guard of its own, but the segment at `chainLength > 9 - 2` is
-                // the end-of-chain piece, so a turn is always followed by at
-                // least that piece; the port's nine segments are all tunnel
-                // pieces, so a turn here also needs a successor segment inside
-                // the bound.
-                let roll = random.next_i32(100);
-                // End of chain (`BetterMineshaftGenerator.java:34-60`): the
-                // same roll decides — below the zombie-room rate a
-                // zombie-villager room, otherwise an ore deposit. The end
-                // piece is the run's ninth segment and spawns no successor.
-                // Reserved accounting is unchanged: a plain successor still
-                // needs its slot in the 9-total (checked above), and a
-                // reserved continuation keeps the slot it was promised.
-                let end_of_chain = chain > (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize;
-                let zombie_room = end_of_chain && roll < ZOMBIE_VILLAGER_ROOM_ROLL_MAX;
-                let ore_deposit = end_of_chain && !zombie_room;
-                let intersection = roll >= INTERSECTION4_ROLL_MIN
-                    && chain > 2
-                    && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
-                    && run_segments + reserved + 4 <= MAX_BRANCH_SEGMENTS;
-                let stairs = !intersection && !end_of_chain && roll >= STAIRS_ROLL_MIN;
-                let turn = !intersection
-                    && !stairs
-                    && roll >= TURN_ROLL_MIN
-                    && chain > 2
-                    && chain + 1 < MAX_BRANCH_SEGMENTS;
-                let intersection5 = !intersection
-                    && !stairs
-                    && !turn
-                    && roll >= INTERSECTION5_ROLL_MIN
-                    && chain > 2
-                    && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
-                    && run_segments + reserved + 5 <= MAX_BRANCH_SEGMENTS;
-                let turn_direction = if turn {
-                    Some(if random.next_bool() {
-                        TurnDirection::Left
-                    } else {
-                        TurnDirection::Right
-                    })
-                } else {
-                    None
-                };
-                let dims = if zombie_room {
-                    ZOMBIE_ROOM_DIMS
-                } else if ore_deposit {
-                    ORE_DEPOSIT_DIMS
-                } else if intersection {
-                    INTERSECTION4_DIMS
-                } else if intersection5 {
-                    INTERSECTION5_DIMS
-                } else if stairs {
-                    STAIRS_DIMS
-                } else if turn {
-                    TURN_DIMS
-                } else {
-                    BRANCH_DIMS
-                };
-                // An intersection4 sits three blocks below the floor it is entered
-                // at (`determineBoxPosition`: `y - 3`), so its continuations at
-                // `minY + 3` resume on the incoming floor. An intersection5 has
-                // no such dip (`LayeredIntersection5.determineBoxPosition:50`
-                // takes `y`): entered at its own floor, its lower continuations
-                // resume there and its upper ones one floor (five) above.
-                let mut near = segment.near;
-                if intersection {
-                    near[1] -= INTERSECTION_SIDE_RISE;
-                }
-                let branch_box = piece_box(near, segment.facing, dims);
-                if segment.first {
-                    let door = attached_opening(&bounds, request.facing, &branch_box, side, 1, 3);
-                    if let Some(corridor) = assembly.pieces.get_mut(corridor_index) {
-                        corridor.openings.push(door);
+                let mut branch_near = offset_off_wall_at(&bounds, request.facing, side, centre);
+                branch_near[1] = floor_y;
+                let mut pending: std::collections::VecDeque<PendingSegment> =
+                    std::collections::VecDeque::new();
+                pending.push_back(PendingSegment {
+                    near: branch_near,
+                    facing: side,
+                    chain: 0,
+                    first: true,
+                    reserved: false,
+                });
+                let mut run_segments = 0_usize;
+                let mut reserved = 0_usize;
+                while let Some(segment) = pending.pop_front() {
+                    if segment.reserved {
+                        reserved -= 1;
+                    } else if run_segments + reserved >= MAX_BRANCH_SEGMENTS
+                        || segment.chain >= MAX_BRANCH_SEGMENTS
+                    {
+                        // A plain successor with no slot left in the run's total
+                        // (the reserved continuations keep theirs) spawns nothing.
+                        continue;
                     }
-                }
-                let branch = PieceSpec {
-                    kind: if zombie_room {
-                        PieceKind::ZombieVillagerRoom
+                    let chain = segment.chain;
+                    // `generateAndAddSmallTunnelPiece`'s roll order
+                    // (`BetterMineshaftGenerator.java:63-103`): an intersection4 at
+                    // `>= 90` past the third segment and before the last two, then a
+                    // stair at `>= 80`, then a turn at `>= 70` past the third segment,
+                    // then an intersection5 at `>= 60` past the third segment and
+                    // before the last two (`:87-94`), else a straight branch. An
+                    // intersection additionally needs room for itself and its
+                    // continuations inside the run's total bound — itself + 3 for
+                    // intersection4, itself + 4 for intersection5; otherwise the
+                    // roll falls through exactly as upstream's `else if` chain does
+                    // when its guard fails. Upstream's turn has no last-segment
+                    // guard of its own, but the segment at `chainLength > 9 - 2` is
+                    // the end-of-chain piece, so a turn is always followed by at
+                    // least that piece; the port's nine segments are all tunnel
+                    // pieces, so a turn here also needs a successor segment inside
+                    // the bound.
+                    let roll = random.next_i32(100);
+                    // End of chain (`BetterMineshaftGenerator.java:34-60`): the
+                    // same roll decides — below the zombie-room rate a
+                    // zombie-villager room, otherwise an ore deposit. The end
+                    // piece is the run's ninth segment and spawns no successor.
+                    // Reserved accounting is unchanged: a plain successor still
+                    // needs its slot in the 9-total (checked above), and a
+                    // reserved continuation keeps the slot it was promised.
+                    let end_of_chain = chain > (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize;
+                    let zombie_room = end_of_chain && roll < ZOMBIE_VILLAGER_ROOM_ROLL_MAX;
+                    let ore_deposit = end_of_chain && !zombie_room;
+                    let intersection = roll >= INTERSECTION4_ROLL_MIN
+                        && chain > 2
+                        && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
+                        && run_segments + reserved + 4 <= MAX_BRANCH_SEGMENTS;
+                    let stairs = !intersection && !end_of_chain && roll >= STAIRS_ROLL_MIN;
+                    let turn = !intersection
+                        && !stairs
+                        && roll >= TURN_ROLL_MIN
+                        && chain > 2
+                        && chain + 1 < MAX_BRANCH_SEGMENTS;
+                    let intersection5 = !intersection
+                        && !stairs
+                        && !turn
+                        && roll >= INTERSECTION5_ROLL_MIN
+                        && chain > 2
+                        && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
+                        && run_segments + reserved + 5 <= MAX_BRANCH_SEGMENTS;
+                    let turn_direction = if turn {
+                        Some(if random.next_bool() {
+                            TurnDirection::Left
+                        } else {
+                            TurnDirection::Right
+                        })
+                    } else {
+                        None
+                    };
+                    let dims = if zombie_room {
+                        ZOMBIE_ROOM_DIMS
                     } else if ore_deposit {
-                        PieceKind::OreDeposit
+                        ORE_DEPOSIT_DIMS
                     } else if intersection {
-                        PieceKind::Intersection4
+                        INTERSECTION4_DIMS
                     } else if intersection5 {
-                        PieceKind::Intersection5
+                        INTERSECTION5_DIMS
                     } else if stairs {
-                        PieceKind::Stairs
+                        STAIRS_DIMS
                     } else if turn {
-                        PieceKind::Turn
+                        TURN_DIMS
                     } else {
-                        PieceKind::Branch
-                    },
-                    bounds: branch_box,
-                    facing: segment.facing,
-                    depth,
-                    openings: Vec::new(),
-                    leg_variant: request.leg_variant,
-                    turn: turn_direction,
-                    ore: None,
-                    downstairs: false,
-                    tunnel: None,
-                };
-                let Some(piece_index) = push(&mut assembly, branch, request.budget) else {
-                    // A colliding or unfunded segment spawns nothing, as
-                    // upstream's null box does; queued siblings still place.
-                    continue;
-                };
-                run_segments += 1;
-                if ore_deposit {
-                    // `OreDeposit.addChildren` (`:94-110`): after the piece is
-                    // placed, one `nextInt(100)` roll selects the ore type by
-                    // the cumulative thresholds, defaulting to cobble.
-                    assembly.pieces[piece_index].ore =
-                        Some(OreType::from_roll(random.next_i32(100)));
-                }
-                if zombie_room || ore_deposit {
-                    // End of chain: an end piece spawns no successor
-                    // (`ZombieVillagerRoom.addChildren` is empty;
-                    // `OreDeposit.addChildren` only chooses its type above).
-                } else if intersection {
-                    for (cont_near, cont_facing) in
-                        intersection_continuations(&branch_box, segment.facing)
-                    {
-                        pending.push_back(PendingSegment {
-                            near: cont_near,
-                            facing: cont_facing,
-                            chain: chain + 1,
-                            first: false,
-                            reserved: true,
-                        });
-                        reserved += 1;
+                        BRANCH_DIMS
+                    };
+                    // An intersection4 sits three blocks below the floor it is entered
+                    // at (`determineBoxPosition`: `y - 3`), so its continuations at
+                    // `minY + 3` resume on the incoming floor. An intersection5 has
+                    // no such dip (`LayeredIntersection5.determineBoxPosition:50`
+                    // takes `y`): entered at its own floor, its lower continuations
+                    // resume there and its upper ones one floor (five) above.
+                    let mut near = segment.near;
+                    if intersection {
+                        near[1] -= INTERSECTION_SIDE_RISE;
                     }
-                } else if intersection5 {
-                    for (cont_near, cont_facing) in
-                        intersection5_continuations(&branch_box, segment.facing)
-                    {
-                        pending.push_back(PendingSegment {
-                            near: cont_near,
-                            facing: cont_facing,
-                            chain: chain + 1,
-                            first: false,
-                            reserved: true,
-                        });
-                        reserved += 1;
+                    let branch_box = piece_box(near, segment.facing, dims);
+                    if segment.first {
+                        let door =
+                            attached_opening(&bounds, request.facing, &branch_box, side, 1, 3);
+                        if let Some(corridor) = assembly.pieces.get_mut(corridor_index) {
+                            corridor.openings.push(door);
+                        }
                     }
-                } else if let Some(direction) = turn_direction {
-                    let exit = direction.exit_facing(segment.facing);
-                    pending.push_back(PendingSegment {
-                        near: post_turn_near(&branch_box, exit, segment.near[1]),
-                        facing: exit,
-                        chain: chain + 1,
-                        first: false,
-                        reserved: false,
-                    });
-                } else {
-                    let next_floor = segment.near[1] + if stairs { STAIRS_RISE } else { 0 };
-                    pending.push_back(PendingSegment {
-                        near: exit_near(&branch_box, segment.facing, next_floor),
+                    let branch = PieceSpec {
+                        kind: if zombie_room {
+                            PieceKind::ZombieVillagerRoom
+                        } else if ore_deposit {
+                            PieceKind::OreDeposit
+                        } else if intersection {
+                            PieceKind::Intersection4
+                        } else if intersection5 {
+                            PieceKind::Intersection5
+                        } else if stairs {
+                            PieceKind::Stairs
+                        } else if turn {
+                            PieceKind::Turn
+                        } else {
+                            PieceKind::Branch
+                        },
+                        bounds: branch_box,
                         facing: segment.facing,
-                        chain: chain + 1,
-                        first: false,
-                        reserved: false,
-                    });
+                        depth,
+                        openings: Vec::new(),
+                        leg_variant: request.leg_variant,
+                        turn: turn_direction,
+                        ore: None,
+                        downstairs: false,
+                        tunnel: None,
+                    };
+                    let Some(piece_index) = push(&mut assembly, branch, request.budget) else {
+                        // A colliding or unfunded segment spawns nothing, as
+                        // upstream's null box does; queued siblings still place.
+                        continue;
+                    };
+                    run_segments += 1;
+                    if ore_deposit {
+                        // `OreDeposit.addChildren` (`:94-110`): after the piece is
+                        // placed, one `nextInt(100)` roll selects the ore type by
+                        // the cumulative thresholds, defaulting to cobble.
+                        assembly.pieces[piece_index].ore =
+                            Some(OreType::from_roll(random.next_i32(100)));
+                    }
+                    if zombie_room || ore_deposit {
+                        // End of chain: an end piece spawns no successor
+                        // (`ZombieVillagerRoom.addChildren` is empty;
+                        // `OreDeposit.addChildren` only chooses its type above).
+                    } else if intersection {
+                        for (cont_near, cont_facing) in
+                            intersection_continuations(&branch_box, segment.facing)
+                        {
+                            pending.push_back(PendingSegment {
+                                near: cont_near,
+                                facing: cont_facing,
+                                chain: chain + 1,
+                                first: false,
+                                reserved: true,
+                            });
+                            reserved += 1;
+                        }
+                    } else if intersection5 {
+                        for (cont_near, cont_facing) in
+                            intersection5_continuations(&branch_box, segment.facing)
+                        {
+                            pending.push_back(PendingSegment {
+                                near: cont_near,
+                                facing: cont_facing,
+                                chain: chain + 1,
+                                first: false,
+                                reserved: true,
+                            });
+                            reserved += 1;
+                        }
+                    } else if let Some(direction) = turn_direction {
+                        let exit = direction.exit_facing(segment.facing);
+                        pending.push_back(PendingSegment {
+                            near: post_turn_near(&branch_box, exit, segment.near[1]),
+                            facing: exit,
+                            chain: chain + 1,
+                            first: false,
+                            reserved: false,
+                        });
+                    } else {
+                        let next_floor = segment.near[1] + if stairs { STAIRS_RISE } else { 0 };
+                        pending.push_back(PendingSegment {
+                            near: exit_near(&branch_box, segment.facing, next_floor),
+                            facing: segment.facing,
+                            chain: chain + 1,
+                            first: false,
+                            reserved: false,
+                        });
+                    }
+                    // Upstream's spacing draw (`BigTunnel.java:736,778`): after a
+                    // hit — placed or collided, since the draw follows the whole
+                    // `generateAndAddSmallTunnelPiece` call — the sweep jumps
+                    // `nextInt(7) + 5` positions, then the loop step.
+                    centre += random.next_i32(7) + 5 + 1;
                 }
             }
         }
@@ -1605,11 +1649,6 @@ fn right_of(facing: Facing) -> Facing {
 
 fn left_of(facing: Facing) -> Facing {
     right_of(facing).opposite()
-}
-
-/// A point one block outside the corridor's side wall, halfway along the segment.
-fn offset_off_wall(bounds: &Box3, facing: Facing, side: Facing) -> [i32; 3] {
-    offset_off_wall_at(bounds, facing, side, CORRIDOR_DIMS[2] / 2)
 }
 
 fn offset_off_wall_at(bounds: &Box3, facing: Facing, side: Facing, along: i32) -> [i32; 3] {
@@ -2180,20 +2219,21 @@ mod tests {
 
     #[test]
     fn a_normal_start_places_an_entrance_a_corridor_a_branch_and_a_room() {
-        // Seed 75 places the entrance, corridor, branch, stairs and room
-        // (seed 320 drew no branch once the dungeon roll joined the layout);
-        // the pinned summary is what the readout reports.
-        let assembly = assemble_with(75);
+        // Seed 135 places the entrance, corridor, branch, stairs and room
+        // (seed 75 drew no room once slice 17's per-position branch sweeps
+        // joined the layout; seed 320 drew no branch once the dungeon roll
+        // joined it); the pinned summary is what the readout reports.
+        let assembly = assemble_with(135);
         assert!(assembly.refusal.is_none());
         assert_eq!(assembly.count(PieceKind::Entrance), 1);
         assert_eq!(assembly.count(PieceKind::Corridor), 4);
-        assert_eq!(assembly.count(PieceKind::Branch), 4);
-        assert_eq!(assembly.count(PieceKind::Stairs), 3);
+        assert_eq!(assembly.count(PieceKind::Branch), 31);
+        assert_eq!(assembly.count(PieceKind::Stairs), 6);
         assert_eq!(assembly.count(PieceKind::Room), 1);
         assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 1);
         assert_eq!(
             assembly.summary(),
-            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0, minecarts 1, torches 0)"
+            "52 pieces (entrance 1, corridor 4, branch 31, stairs 6, turns 3, intersections 3, intersections5 0, room 1, ore deposits 2, zombie rooms 0, dungeons 1, tunnels 0, minecarts 2, torches 7)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -2411,12 +2451,15 @@ mod tests {
             budget: 3,
             ..request(Facing::South)
         };
-        let assembly = assemble(&mut TestRandom::new(7), &funded_less);
+        // Seed 5 (re-pinned at slice 17): its corridor carries no further
+        // opening after the budget bites, so the prefix equality below —
+        // openings included — still holds exactly.
+        let assembly = assemble(&mut TestRandom::new(5), &funded_less);
         assert_eq!(assembly.total(), 3);
         assert!(assembly.truncated, "{}", assembly.summary());
         // The unfunded assembly is a prefix of the funded one: the budget stops a chain, it does
         // not change the chain.
-        let full = assemble(&mut TestRandom::new(7), &request(Facing::South));
+        let full = assemble(&mut TestRandom::new(5), &request(Facing::South));
         assert_eq!(assembly.pieces[..], full.pieces[..3]);
     }
 
@@ -2428,7 +2471,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 0)"
+            "59 pieces (entrance 1, corridor 4, branch 38, stairs 7, turns 3, intersections 2, intersections5 0, room 0, ore deposits 4, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0, torches 6)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2440,15 +2483,15 @@ mod tests {
         }
         assert!(lines[2].contains(&first.summary()));
         assert!(
-            lines[2].contains("stairs 2"),
+            lines[2].contains("stairs 7"),
             "the readout names the stair kind"
         );
         assert!(
-            lines[2].contains("ore deposits 1"),
+            lines[2].contains("ore deposits 4"),
             "the readout names the ore-deposit kind"
         );
         assert!(
-            lines[2].contains("branch 6"),
+            lines[2].contains("branch 38"),
             "the readout names the branch kind"
         );
     }
@@ -2710,12 +2753,13 @@ mod tests {
 
     #[test]
     fn a_corridor_opens_its_wall_where_a_room_hangs_off_it() {
-        let assembly = assemble_with(320);
+        // Seed 135 (re-pinned at slice 17; seed 320 draws no room there).
+        let assembly = assemble_with(135);
         let room = assembly
             .pieces
             .iter()
             .find(|piece| piece.kind == PieceKind::Room)
-            .expect("seed 320 places a room");
+            .expect("seed 135 places a room");
         let corridor = assembly
             .pieces
             .iter()
@@ -2912,6 +2956,112 @@ mod tests {
         )
     }
 
+    /// The corridor a run piece heads off, by geometry: the piece runs
+    /// perpendicular to the corridor, its near face sits one block outside
+    /// the corridor's side wall (`piece_box` centres the head on that wall
+    /// point), and its span overlaps the corridor along its length. Only a
+    /// run's first segment can satisfy this: every later segment starts one
+    /// block past an earlier run piece, never one block past the corridor.
+    /// Returns the corridor's index in `assembly.pieces`.
+    fn run_head_corridor(piece: &PieceSpec, assembly: &Assembly) -> Option<usize> {
+        if !is_run_piece(piece) {
+            return None;
+        }
+        assembly
+            .pieces
+            .iter()
+            .enumerate()
+            .find_map(|(index, other)| {
+                if other.kind != PieceKind::Corridor || piece.facing.axis() == other.facing.axis() {
+                    return None;
+                }
+                let secondary = piece.facing.axis();
+                let adjacent = if piece.facing.step()[secondary] > 0 {
+                    piece.bounds.min[secondary] == other.bounds.max[secondary] + 1
+                } else {
+                    piece.bounds.max[secondary] == other.bounds.min[secondary] - 1
+                };
+                let along = other.facing.axis();
+                let overlaps = piece.bounds.min[along] <= other.bounds.max[along]
+                    && piece.bounds.max[along] >= other.bounds.min[along];
+                (adjacent && overlaps).then_some(index)
+            })
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_a_corridor_segment_straddled_by_branches_on_both_sides() {
+        // Slice 17: upstream rolls a branch off BOTH sides of every corridor
+        // segment, per position along it (`BigTunnel.buildSmallShaftsLeft/Right`,
+        // `BigTunnel.java:699-782`: left centres 2..=20, right centres 3..=21 at
+        // `smallShaftSpawnRate` 0.07). One straddled segment — heads on opposite
+        // walls of the same corridor — needs two successful rolls for one
+        // segment, which the port's one-roll-per-segment model cannot produce.
+        // Every run between heads (each head starts a new run in assembly
+        // order) must also stay within upstream's 9-segment total
+        // (`smallShaftPieceChainLength`, `ConfigModule.java:36`).
+        let mut straddled = 0usize;
+        for seed in 0..2000_i64 {
+            let assembly = assemble_with(seed);
+            let mut sides_by_corridor: Vec<Vec<Facing>> = Vec::new();
+            let mut run_total = 0usize;
+            for piece in &assembly.pieces {
+                if let Some(corridor) = run_head_corridor(piece, &assembly) {
+                    if sides_by_corridor.len() <= corridor {
+                        sides_by_corridor.resize_with(corridor + 1, Vec::new);
+                    }
+                    sides_by_corridor[corridor].push(piece.facing);
+                    run_total = 1;
+                } else if is_run_piece(piece) {
+                    run_total += 1;
+                } else {
+                    run_total = 0;
+                }
+                assert!(
+                    run_total <= MAX_BRANCH_SEGMENTS,
+                    "seed {seed}: a run exceeds the 9-segment total: {}",
+                    assembly.summary()
+                );
+            }
+            if sides_by_corridor
+                .iter()
+                .any(|sides| sides.iter().any(|f| sides.contains(&f.opposite())))
+            {
+                straddled += 1;
+            }
+        }
+        assert!(
+            straddled > 0,
+            "no seed in 0..2000 straddled one corridor segment with branches on both sides"
+        );
+    }
+
+    #[test]
+    fn branch_yield_over_a_seed_sweep_matches_the_per_position_rate() {
+        // Slice 17 rate sanity, observable stated exactly: the fraction of
+        // starts carrying at least one branch run (any run piece). Upstream
+        // draws 19 left + 19 right positions per corridor segment at 0.07
+        // (`BigTunnel.java:702,744`), so a segment with no branch needs 38
+        // misses (0.93^38 ~= 6.4 %) and a start — two to four segments — with
+        // no branch at all is a fraction of a percent. The port's old
+        // one-roll-per-segment model put that figure near 75 % (one 0.07 roll
+        // per segment, ~25 % of starts branched). The asserted floor of 90 %
+        // leaves room for head collisions pruning a start's only run, and
+        // still fails the old model by construction.
+        let total = 2000_i64;
+        let mut with_branch = 0usize;
+        for seed in 0..total {
+            let assembly = assemble_with(seed);
+            if assembly.pieces.iter().any(is_run_piece) {
+                with_branch += 1;
+            }
+        }
+        assert!(
+            with_branch * 10 >= 9 * total as usize,
+            "only {with_branch}/{total} starts grew a branch run; upstream's \
+             per-position both-sides roll branches almost every start"
+        );
+    }
+
     #[test]
     fn a_stair_piece_is_nine_high_and_the_run_continues_four_blocks_above_it() {
         // A branch segment may be a stair (`BetterMineshaftGenerator:71-78`): 5 wide, 9 high, 5
@@ -2966,6 +3116,11 @@ mod tests {
                 if piece.kind == PieceKind::Stairs {
                     stairs_seen += 1;
                 }
+                if run_head_corridor(piece, &assembly).is_some() {
+                    // A head starts a new run (slice 17's sweeps start
+                    // several off one segment); it has no predecessor.
+                    earlier.clear();
+                }
                 if !earlier.is_empty() {
                     assert!(
                         earlier.iter().any(|prev| is_successor_of(piece, prev)),
@@ -2999,6 +3154,10 @@ mod tests {
                 if !is_run_piece(piece) {
                     earlier.clear();
                     continue;
+                }
+                if run_head_corridor(piece, &assembly).is_some() {
+                    // A head starts a new run (slice 17); its path is 1.
+                    earlier.clear();
                 }
                 let path = 1 + earlier
                     .iter()
@@ -3095,7 +3254,14 @@ mod tests {
                         | "ore_deposit"
                         | "zombie_room"
                 ) {
-                    run_total += 1;
+                    if run_head_corridor(piece, &assembly).is_some() {
+                        // A head starts a new run: slice 17's per-position
+                        // sweeps can start several runs off one segment,
+                        // each with its own 9-segment total.
+                        run_total = 1;
+                    } else {
+                        run_total += 1;
+                    }
                     assert!(
                         run_total <= MAX_BRANCH_SEGMENTS,
                         "seed {seed}: run exceeds the 9-segment bound: {}",
@@ -3187,7 +3353,14 @@ mod tests {
                         | "ore_deposit"
                         | "zombie_room"
                 ) {
-                    run_total += 1;
+                    if run_head_corridor(piece, &assembly).is_some() {
+                        // A head starts a new run: slice 17's per-position
+                        // sweeps can start several runs off one segment,
+                        // each with its own 9-segment total.
+                        run_total = 1;
+                    } else {
+                        run_total += 1;
+                    }
                     assert!(
                         run_total <= MAX_BRANCH_SEGMENTS,
                         "seed {seed}: run exceeds the 9-segment bound: {}",
@@ -3279,7 +3452,14 @@ mod tests {
             let mut run_total = 0;
             for piece in &assembly.pieces {
                 if is_run(piece) {
-                    run_total += 1;
+                    if run_head_corridor(piece, &assembly).is_some() {
+                        // A head starts a new run: slice 17's per-position
+                        // sweeps can start several runs off one segment,
+                        // each with its own 9-segment total.
+                        run_total = 1;
+                    } else {
+                        run_total += 1;
+                    }
                     assert!(
                         run_total <= MAX_BRANCH_SEGMENTS,
                         "seed {seed}: run exceeds the 9-segment bound: {}",
@@ -3295,6 +3475,11 @@ mod tests {
                 if !is_run(piece) {
                     earlier.clear();
                     continue;
+                }
+                if run_head_corridor(piece, &assembly).is_some() {
+                    // A head starts a new run (slice 17); predecessors are
+                    // searched within the piece's own run only.
+                    earlier.clear();
                 }
                 if matches!(name, "ore_deposit" | "zombie_room") {
                     let want = if name == "ore_deposit" {
