@@ -284,12 +284,12 @@ original suite) could not see it — the lesson is recorded in **Traps**.
 - **Biome decorations:** `addBiomeDecorations` (`BetterMineshaftPiece.java:175-240`) places
   configured features and reads the biome; `PieceContext` (`world/structure_type.rs:286-323`) has
   neither. Snow/lush/dripstone/cactus/dead-bush/mushroom decorations are dropped, vines are kept.
-- **Corridor legs (`edge`/`inner`) — done (slices 6–7):** `pieces::corridor_legs` draws both leg
-  lines and hangs support beams between them (`runtime::hanging_support_cells`). Deviation:
-  upstream's braces sit *below* the corridor floor (variant 1: diagonal wedges at local y −1…−5
-  along z from each leg anchor; variant 2: cross-beams at y −1/−2), while the port hangs its beam
-  above the floor at the vault's spring line (y=5) — the shape the in-game leg asserts. The
-  below-floor geometry itself is not replicated.
+- **Corridor legs (`edge`/`inner`) + below-floor braces — done (slices 6–7, corrected 19):**
+  `pieces::corridor_legs` draws both leg lines and hangs its braces *below* the floor between
+  them (`runtime::below_floor_brace_cells`, local y −1/−2 at the leg stations). The slice-7
+  above-floor beam at y=5 is **removed** (writer and pure rule gone); upstream's above-floor
+  support posts/beams still come from the separate `corridor_supports` passes. Normalization
+  deviations from upstream's exact wedges are recorded under slice 19.
 - **Surface tunnel:** `VerticalEntrance.determineDirection` (`VerticalEntrance.java:300-361`)
   samples the surface ring and picks a direction and length at generation time; the port builds the
   shaft only.
@@ -1023,6 +1023,9 @@ half of that same sentence"* (`BigTunnel.generateLegsVariant1/2`, `BigTunnel.jav
   shallow clone of `YUNGs-Better-Mineshafts@1.21.1`, deleted after). The port's beam sits above
   the floor at the spring line, which is the shape the brief's in-game assertion specifies; the
   below-floor braces are not replicated (see `## Gaps`).
+  **Superseded by slice 19 (0.2.16):** the above-floor beam is removed and the braces now hang
+  below the floor (`runtime::below_floor_brace_cells`); see the slice-19 section at the end of
+  this file for the corrected derivation and the remaining normalization deviations.
 
 ### TDD
 
@@ -3274,3 +3277,151 @@ red-capable.
 After that: the biome decorations stay
 `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
 `blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 19 — below-floor corridor-leg braces; the y=5 beam removed (0.2.16), 2026-12-11
+
+**Taken from slice 18's `## Next slice`**: *"**The below-floor corridor-leg braces** — upstream
+hangs its leg braces *below* the corridor floor (variant 1: diagonal wedges at local y −1…−5
+stepping away from each leg anchor along z; variant 2: cross-beams at y −1/−2,
+`BigTunnel.java:262-369`), while the port hangs its beam *above* the floor at the vault's
+spring line (y=5)."* Version **0.2.15 → 0.2.16** at the unchanged pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`), `content`/`deep`,
+LGPL-3.0-only rank 1. No publishing (the orchestrator appends green slices to PR #1928).
+
+### Derivation — both upstream variants (shallow clone `YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`
+`255d1367fb3260ad44e150701a951c08be6f8c83`, re-read on disk, left in place as in slices 16–18)
+
+- **Selection:** `generateLegs` splits on the palette's `legVariant`
+  (`BigTunnel.java:253-260`): `EDGE` → `generateLegsVariant1`, anything else →
+  `generateLegsVariant2`. The enum is `EDGE("edge")` / `INNER("inner")`
+  (`BetterMineshaftConfiguration.java:135-137`); the carried configs name `edge` for eleven
+  variants and `inner` for ice and mushroom (`data/bettermineshafts/worldgen/structure/*.json`).
+  Corridor dims are 9×8×24 (`BigTunnel.java:44-51`: `LOCAL_X_END=8`, `LOCAL_Z_END=23`).
+- **Variant 1 (`EDGE`, `:262-339`):** legs via `generateLegOrChain`
+  (`BetterMineshaftPiece.java:259-302`) at x=1 and x=`LOCAL_X_END-1`=7, z anchors 0, 11, 12
+  and `LOCAL_Z_END`=23. Only a *successfully generated* leg (no lava below; a lava column
+  becomes a hanging chain instead and returns false) trails wedges of the **support block**
+  (`config.blockStates.supportBlockState`, with wall/fence north-south-tall property
+  adjustments at `:264-272`; `minecraft:oak_fence` in the oak config) **on the leg column
+  itself**, stepping down-forward along z — e.g. anchor z=0: y−1 z1..5, y−2 z1..3, y−3
+  z1..2, y−5..−4 z1 (`:283-286`); mid anchors step the other way (z=11: y−1 z6..10, …,
+  `:290-293`). Written with `replaceAirOrChains` (air/chains only).
+- **Variant 2 (`INNER`, `:341-369`):** legs via plain `generateLeg`
+  (`BetterMineshaftPiece.java:248-257`) at x=2 and x=`LOCAL_X_END-2`=6, stations z+1 for
+  z=0,7,14,21 (`:343-345`). The braces are written with the **leg randomizer**
+  (`legSelector`, not the support block): y−1 full-width x1..7 over z..z+2 (`:347`), y−1
+  singles on the leg columns at z+3 and z+6 (`:349-355`), a y−1 rectangle x3..5 over
+  z+3..z+6 (`:352`), and y−2 singles (leg columns at z and z+2; x=1,3,5,7 at z+1)
+  (`:357-367`). In the ice config the leg randomizer and the support block are both
+  `packed_ice` (blue-ice entries aside), so the distinction is invisible there.
+- **Port inventory before (measured):** `pieces::corridor_legs` drew each leg line every
+  z (skipping non-air cells at y=1) and then wrote `hanging_support_cells` — complete
+  support-block rows at local y=5, stations z=1,8,15,22, strictly between the leg columns.
+  That beam is **not an upstream leg feature**: upstream's above-floor support furniture is
+  the separate rolled `generateBigSupports`/`generateSmallSupports` passes (`:427-509`),
+  which this port already writes in `pieces::corridor_supports` (unchanged here).
+
+### What changed
+
+- **`runtime::below_floor_brace_cells(width, length, variant)`** replaces
+  `hanging_support_cells`/`HANGING_BEAM_Y` (both removed, with the hanging unit test): at
+  variant 2's leg stations (every seven blocks from local z=1 — 1, 8, 15, 22 on the
+  24-long corridor), two stacked cross rows at local y=−1 and y=−2 of the palette's
+  support block span the columns strictly between that variant's leg columns
+  (`edge` x2..6 → 40 cells per corridor; `inner` x3..5 → 24). No cell is ever on a leg
+  column or at/above the floor.
+- **`pieces::corridor_legs`** writes those cells after the legs, in place of the y=5 beam.
+  **The y=5 beam is removed** — writer and pure rule gone; nothing above the floor changed
+  (`corridor_supports` still writes upstream's rolled big/small support furniture there).
+- **No new saved fields, no new API:** braces are blocks, not piece state; every saved tag
+  from earlier versions loads unchanged, and the brace columns derive from the piece's
+  already-saved `legVariant`.
+
+**Normalization deviations (recorded, per the brief's sweep):** (1) variant 1's wedges sit
+*on* the leg columns stepping along z and only trail successful legs; the port generalizes
+variant 2's cross-beam shape to both variants — rows *between* the columns at the leg
+stations, unconditionally. (2) Variant 2's braces use the leg randomizer; the port uses the
+support block for both variants (the brief's in-game scan reads the support block; the
+distinction is invisible in the ice config, where both are `packed_ice`). (3) The writer
+overwrites (`set` where visible) instead of upstream's air-only `replaceAirOrChains`, so
+braces materialize below the floor in solid terrain — invisible there, and identical to
+upstream wherever the cells below a corridor are air.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/brace-red.log`, remote runner, exit 101):
+`below_floor_braces_span_between_the_leg_lines_below_the_floor` against the missing API —
+4 errors (`cannot find function below_floor_brace_cells`). Green: **70 passed, 0 failed**
+(the hanging test was replaced by the brace sweep, so the count is unchanged): both
+variants sweeped — every cell strictly between that variant's leg columns, at y∈{−1,−2}
+(inside the brief's −5..−1 band), stations [1, 8, 15, 22], each station row spanning the
+whole gap, edge wider than inner, and no cell at or above the floor.
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every compile/test/package/e2e
+step — remote-forwarded/local as the slot decides — except two scoped local steps:
+`cargo fmt --manifest-path` (the remote runner does not pull source edits back) and the
+`launcher-game.sh build` game build (the slice-13–18 local shape))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **70 passed, 0 failed** (red in `brace-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **122,875 B**, SHA-256 `ef2d2a9a90c7ab04f90c0a917fe4e999348def247dcd87ecb6a7996c68355ade`, **42 entries**, version **0.2.16** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`; remote runner needs `HORIZON_SDK_BASE=…/ports/_shared/sdk/11cd443/channel` inside the command) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (122,875 B / `ef2d2a9a…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 70-test run is in `brace-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/brace-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–S) | **PASS + `E2E EXIT:0`** (`e2e-brace-default.log`): leg H re-derived — corridor 2 `[1030,-52,1023]..[1053,-45,1031]` facing east, `legs edge at [1024, 1030]`; below-floor scan (floor−5..ceiling) found **between=40, onlegs=0, station row 5/5 at y=−53, above-floor row at floor+5 = 0/5**; `ctl block 1038 -53 1025 -> minecraft:oak_fence` |
+| e2e `SELFTEST=16` | **FAIL + `E2E EXIT:1`** (`e2e-brace-selftest16.log`): `FAIL: no 100000-cell below-floor brace span between the leg lines: 40` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-brace-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table/fence all 0 in the site column |
+| prior legs | A–G and I–S green in the same default run (probe readout `59 pieces` byte-identical under the default config, ice palette, stair rail, room bricks/decorations, branch run, turn corner, intersections I4/I5, ore/zombie, dungeon, surface tunnel, minecart selector, branch torches, both-sides straddle, config rate legs all re-asserted). The only leg anchor re-derived is **H itself** (above-floor beam → below-floor braces; threshold ≥1 unchanged, `SELFTEST=4` kept as an alias of 16). No screenshot was taken: the claim is about scanned counts below the floor, and the parsed `ctl blocks` numbers are the evidence (stated per the vision ruling; the old beam screenshot block was removed with the beam). |
+
+Leg H verbatim (default run):
+
+```
+== H: the corridor legs' below-floor braces hang between the leg lines (0.2.16) ==
+  chunk 64,64: bettermineshafts: corridor 2 box [1030, -52, 1023]..[1053, -45, 1031] facing east legs edge at [1024, 1030]
+  below-floor braces: floor=-52 y=-53 between=40 onlegs=0 stationRow=5/5 aboveRowAtFloorPlus5=0/5 (facing east)
+ctl block 1038 -53 1025 -> minecraft:oak_fence (a below-floor brace cell between legs at [1024, 1030])
+  below-floor braces: between=40 (need >= 1), legs [1024, 1030] at y -53, above-floor beam row=0 (incomplete), SELFTEST=0
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+### Changelog — 0.2.16
+
+- **Fixed:** the corridor-leg braces now hang **below** the floor as upstream does —
+  support-block cross rows at the leg stations (local y −1/−2), strictly between the leg
+  columns for both `edge` and `inner`, in `pieces::corridor_legs`. The slice-7 above-floor
+  beam at the vault spring line (an invented feature, not upstream's leg geometry) is
+  removed; upstream's rolled above-floor support furniture is unchanged.
+- **Known gaps** unchanged apart from the braces: biome decorations stay
+  `blocked(no-biome-or-feature-placement)`; vanilla suppression stays
+  `blocked(no-disable-vanilla-structure-hook)` (its config key parsed but threaded to
+  nothing); the variant-1 wedge-on-leg-column shape and variant 2's leg-randomizer block
+  choice are normalized deviations (above), not faithful geometry.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **below-floor corridor-leg braces (`BigTunnel.generateLegsVariant1/2`)** | tested — unit sweep over both variants (cells strictly between leg columns at y −1/−2, stations [1,8,15,22], none on a leg column, none at/above the floor; red before the rule existed); leg H re-derived: `legs … at [lo, hi]` parsed from `/bettermineshafts last`, below-floor band scanned with `ctl blocks` (**40** brace cells between the columns, 0 on them, complete 5/5 station row), one brace cell read back with `ctl block`, no complete beam row at floor+5 (0/5 — the old y=5 beam is gone); `SELFTEST=16` counterfactual FAIL (40 seen vs 100000 demanded) |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement: `blocked(no-biome-or-feature-placement)` |
+| vanilla mineshaft suppression | blocked — no engine hook to disable a vanilla structure: `blocked(no-disable-vanilla-structure-hook)` (config key recorded-not-threaded) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+No unbuilt piece family remains. The two standing blocked gaps stay
+blocked at this pin: biome decorations (`blocked(no-biome-or-feature-placement)` —
+`PieceContext` has no biome and no configured-feature placement) and vanilla suppression
+(`blocked(no-disable-vanilla-structure-hook)` — re-check both at every new pin before other
+work). The nearest honest remaining slice is **faithful variant geometry**: upstream
+variant 1's wedges on the leg columns trailing only successful legs, and variant 2's
+leg-randomizer block choice (slice 19's recorded normalizations) — it fits `content`/`deep`
+(same `pieces::corridor_legs`, no new API), and its in-game assertion is the same leg-H scan
+with the block id per variant read back (`packed_ice`/blue-ice for inner, support wedges on
+the leg columns for edge). It is a fidelity slice, not a missing family, so it should only be
+scheduled when a pin change or a reviewer asks for exact wedge shapes.

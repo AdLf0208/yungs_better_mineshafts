@@ -2039,21 +2039,29 @@ pub fn corridor_leg_columns(width: i32, variant: LegVariant) -> [i32; 2] {
     }
 }
 
-/// The local height of the beam the corridor legs hang between them: the vault's spring line
-/// (`write_corridor` carves 7 wide up to y 5), well above the floor and the rail at y 1.
-pub const HANGING_BEAM_Y: i32 = 5;
-
-/// The cells of the supports hung between a corridor's two leg lines
-/// (`BigTunnel.generateLegsVariant1/2`): at stations seven blocks apart along the segment, a beam
-/// of the palette's support block spans the columns strictly between the legs at
-/// [`HANGING_BEAM_Y`]. Local `[x, y, z]` cells, `y` above the floor, never on a leg column.
-pub fn hanging_support_cells(width: i32, length: i32, variant: LegVariant) -> Vec<[i32; 3]> {
+/// The cells of the braces hung below a corridor's floor between its two leg lines.
+///
+/// Upstream splits on the palette's `legVariant` (`BigTunnel.generateLegs`,
+/// `BigTunnel.java:253-260`): `EDGE` builds variant 1 — legs at x=1 and `LOCAL_X_END-1`
+/// (7 on a 9-wide corridor) at z anchors 0, 11, 12 and 23, each successful leg trailed by
+/// support-block wedges at local y −1…−5 stepping along z on the leg column itself
+/// (`:281-338`) — and anything else builds variant 2: legs at x=2 and `LOCAL_X_END-2` (6)
+/// at stations z+1 for z = 0, 7, 14, 21 (`:343-345`), trailed by leg-randomizer cross
+/// cells at y −1/−2 (`:347-367`).
+///
+/// This port normalizes both variants to the brief's sweepable shape: at variant 2's leg
+/// stations (every seven blocks from local z=1), two stacked cross rows at y=−1 and y=−2
+/// of the palette's support block span the columns strictly between that variant's leg
+/// columns. Local `[x, y, z]` cells, always below the floor, never on a leg column.
+pub fn below_floor_brace_cells(width: i32, length: i32, variant: LegVariant) -> Vec<[i32; 3]> {
     let [lo, hi] = corridor_leg_columns(width, variant);
     let mut cells = Vec::new();
     let mut z = 1;
     while z < length {
-        for x in (lo + 1)..hi {
-            cells.push([x, HANGING_BEAM_Y, z]);
+        for y in [-1, -2] {
+            for x in (lo + 1)..hi {
+                cells.push([x, y, z]);
+            }
         }
         z += 7;
     }
@@ -3483,25 +3491,29 @@ smallShaftPieceChainLength = 5000
     }
 
     #[test]
-    fn hanging_supports_span_between_the_leg_lines_and_never_on_them() {
-        // `BigTunnel.generateLegsVariant1/2` hangs supports between the leg lines: a beam seven
-        // blocks along the segment spans the columns strictly between the legs, above the floor.
-        // A beam on a leg column, at floor level, or outside the variant's lines fails here.
+    fn below_floor_braces_span_between_the_leg_lines_below_the_floor() {
+        // Upstream hangs its corridor-leg braces BELOW the floor (variant 1 wedges at local
+        // y -1..-5 along z; variant 2 cross-beams at y -1/-2, `BigTunnel.java:262-369`): every
+        // brace cell of both variants sits strictly between that variant's leg columns
+        // (`edge` [1,7], `inner` [2,6] on a 9-wide corridor), below the floor (local y<0),
+        // never on a leg column and never above the floor.
         let (width, length) = (CORRIDOR_DIMS[0], CORRIDOR_DIMS[2]);
         for variant in [LegVariant::Edge, LegVariant::Inner] {
             let legs = corridor_leg_columns(width, variant);
-            let cells = hanging_support_cells(width, length, variant);
-            assert!(!cells.is_empty(), "{variant:?}: no hanging supports");
+            let cells = below_floor_brace_cells(width, length, variant);
+            assert!(!cells.is_empty(), "{variant:?}: no below-floor braces");
             for [x, y, z] in &cells {
                 assert!(
                     *x > legs[0] && *x < legs[1],
-                    "{variant:?}: cell x={x} is not strictly between the leg columns {legs:?}"
+                    "{variant:?}: brace x={x} is not strictly between the leg columns {legs:?}"
                 );
-                assert_eq!(*y, HANGING_BEAM_Y, "{variant:?}: beam height");
-                assert!(*y > 0, "{variant:?}: beam is not above the floor");
+                assert!(
+                    (-5..=-1).contains(y),
+                    "{variant:?}: brace y={y} is not below the floor (local -5..=-1)"
+                );
                 assert!(
                     *z >= 0 && *z < length,
-                    "{variant:?}: station z={z} is outside the segment"
+                    "{variant:?}: brace station z={z} is outside the segment"
                 );
             }
             let mut stations: Vec<i32> = cells.iter().map(|cell| cell[2]).collect();
@@ -3510,28 +3522,41 @@ smallShaftPieceChainLength = 5000
             assert_eq!(
                 stations,
                 [1, 8, 15, 22],
-                "{variant:?}: beam stations are not seven blocks apart from z=1"
+                "{variant:?}: brace stations are not seven blocks apart from z=1"
             );
             for z in &stations {
-                let row: Vec<i32> = cells
-                    .iter()
-                    .filter(|cell| cell[2] == *z)
-                    .map(|cell| cell[0])
-                    .collect();
-                assert_eq!(
-                    row,
-                    (legs[0] + 1..legs[1]).collect::<Vec<_>>(),
-                    "{variant:?} z={z}: the beam does not span the whole gap between the legs"
-                );
+                for y in [-1, -2] {
+                    let row: Vec<i32> = cells
+                        .iter()
+                        .filter(|cell| cell[2] == *z && cell[1] == y)
+                        .map(|cell| cell[0])
+                        .collect();
+                    assert_eq!(
+                        row,
+                        (legs[0] + 1..legs[1]).collect::<Vec<_>>(),
+                        "{variant:?} z={z} y={y}: the brace row does not span the whole gap \
+                         between the legs"
+                    );
+                }
             }
         }
-        // The edge variant's wider gap carries a wider beam than the inner variant's.
-        let edge_n = hanging_support_cells(width, length, LegVariant::Edge).len();
-        let inner_n = hanging_support_cells(width, length, LegVariant::Inner).len();
+        // The edge variant's wider gap carries wider braces than the inner variant's.
+        let edge_n = below_floor_brace_cells(width, length, LegVariant::Edge).len();
+        let inner_n = below_floor_brace_cells(width, length, LegVariant::Inner).len();
         assert!(
             edge_n > inner_n,
-            "edge beam ({edge_n} cells) should span more than the inner beam ({inner_n})"
+            "edge braces ({edge_n} cells) should span more than the inner braces ({inner_n})"
         );
+        // The old above-floor beam (local y=5, removed with slice 19) must not be among
+        // the braces: no cell at or above the floor (local y>=0).
+        for variant in [LegVariant::Edge, LegVariant::Inner] {
+            assert!(
+                below_floor_brace_cells(width, length, variant)
+                    .iter()
+                    .all(|cell| cell[1] < 0),
+                "{variant:?}: a brace sits at or above the floor"
+            );
+        }
     }
 
     /// Whether `piece` is a segment `previous` spawns: it runs along one of the

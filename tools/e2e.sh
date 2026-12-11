@@ -59,11 +59,14 @@
 #                  the earlier counterfactual, kept so the readout stays fail-capable.
 #   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
 #                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
-#   H. the corridor legs' hanging supports (0.2.4): `/bettermineshafts last` prints each
-#      corridor's leg columns (`at [lo, hi]`); the scan asserts a complete oak_fence beam row
-#      strictly between those columns at the vault spring line (floor+5), no fence on the leg
-#      columns at that level, and reads one beam cell back with `ctl block`.
-#   SELFTEST=4    leg H with an impossible beam-cell expectation (100000): FAIL + EXIT:1.
+#   H. the corridor legs' below-floor braces (0.2.16; the 0.2.4 above-floor beam at
+#      floor+5 is removed): `/bettermineshafts last` prints each corridor's leg columns
+#      (`at [lo, hi]`); the scan asserts oak_fence brace rows strictly between those columns
+#      below the floor (floor-1/-2 at the leg stations), no fence on the leg columns below
+#      the floor, no complete beam row left at floor+5, and reads one brace cell back with
+#      `ctl block`.
+#   SELFTEST=4    leg H with an impossible brace-cell expectation (100000): FAIL + EXIT:1.
+#   SELFTEST=16   leg H (0.2.16) with the same impossible expectation: FAIL + EXIT:1.
 #   I. the upstream 9-segment branch bound (0.2.5): `/bettermineshafts last` prints every
 #      branch/stair box in chain order; a placed start must show a contiguous run of >= 4
 #      branch/stair pieces at one base-height band (only a stair lifts the run, by four),
@@ -420,9 +423,10 @@ ROOM_BRICK_MIN=30
 IRON_BARS_MIN=1
 CRAFTING_TABLE_MIN=1
 [ "$SELFTEST" = 3 ] && { IRON_BARS_MIN=100000; CRAFTING_TABLE_MIN=100000; }
-# Leg H's counterfactual: no corridor hangs 100000 beam cells between its legs.
-HANGING_MIN=1
-[ "$SELFTEST" = 4 ] && HANGING_MIN=100000
+# Leg H's counterfactual: no corridor hangs 100000 brace cells between its legs below
+# the floor (SELFTEST=16 is slice 19's number for the same leg; 4 is kept as an alias).
+BRACE_MIN=1
+{ [ "$SELFTEST" = 4 ] || [ "$SELFTEST" = 16 ]; } && BRACE_MIN=100000
 # Leg I's counterfactual: no placed start shows a 100000-segment branch run.
 BRANCH_RUN_MIN=4
 [ "$SELFTEST" = 5 ] && BRANCH_RUN_MIN=100000
@@ -681,13 +685,15 @@ case "$ROOM_STATE" in
     *) fail "the room's floor cell at $RX $RY $RZ reads $ROOM_STATE" ;;
 esac
 
-say "H: the corridor legs' hanging supports hang between the leg lines"
+say "H: the corridor legs' below-floor braces hang between the leg lines (0.2.16)"
 # `/bettermineshafts last` prints each corridor's box and leg columns (`at [lo, hi]`). A fresh
-# placement's first edge corridor is scanned whole: at the beam level (floor+5, the vault's
-# spring line) a complete oak_fence row must sit strictly between the leg columns at a beam
-# station (local z=8, seven blocks along from z=1), and no fence may sit on a leg column at
-# that level. Fresh placements are used so no later wave's carve can have overwritten the beam.
-BEAM_AT=""; BEAM_LO=""; BEAM_HI=""; BEAM_Y=""; BEAM_BETWEEN=0
+# placement's first edge corridor is scanned from five below its floor to its ceiling: the
+# brace rows at floor-1/-2 must sit strictly between the leg columns at a brace station
+# (local z=8, seven blocks along from z=1), no fence may sit on a leg column below the floor,
+# and no complete beam row may remain at floor+5 (the removed 0.2.4 above-floor beam;
+# rolled support-post cells from `corridor_supports` may sit there, but never a full row).
+# Fresh placements are used so no later wave's carve can have overwritten the braces.
+BRACE_AT=""; BRACE_LO=""; BRACE_HI=""; BRACE_Y=""; BRACE_BETWEEN=0; BRACE_ABOVE_ROW=0
 for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
     read -r CX CZ <<<"$CH"
     SX=$((CX * 16 + 3)); SZ=$((CZ * 16 + 3))
@@ -707,7 +713,8 @@ for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
     LOHI=$(echo "$CORRIDOR" | sed -n 's/.*legs edge at \[\([-0-9]*\), \([-0-9]*\)\].*/\1 \2/p')
     [ -n "$FACING" ] && [ -n "$LOHI" ] || fail "could not read facing/leg columns: $CORRIDOR"
     read -r LO HI <<<"$LOHI"
-    BY=$((Y1 + 5))
+    BY=$((Y1 - 1))
+    AY=$((Y1 + 5))
     case "$FACING" in
         south) SEC=0; MAIN=2; STATION=$((Z1 + 8)) ;;
         north) SEC=0; MAIN=2; STATION=$((Z2 - 8)) ;;
@@ -715,50 +722,45 @@ for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
         west)  SEC=2; MAIN=0; STATION=$((X2 - 8)) ;;
         *) fail "unknown corridor facing: $FACING" ;;
     esac
-    ctl blocks "$X1" "$Y1" "$Z1" "$X2" "$Y2" "$Z2" > "$SCRATCH/hanging.json"
-    BEAM_JSON=$(jq -c --argjson beamY "$BY" --argjson lo "$LO" --argjson hi "$HI" \
+    ctl blocks "$X1" "$((Y1 - 5))" "$Z1" "$X2" "$Y2" "$Z2" > "$SCRATCH/braces.json"
+    BRACE_JSON=$(jq -c --argjson floorY "$Y1" --argjson beamY "$BY" --argjson aboveY "$AY" \
+        --argjson lo "$LO" --argjson hi "$HI" \
         --argjson sec "$SEC" --argjson main "$MAIN" --argjson station "$STATION" '
         [.blocks[] | select(.[3] | startswith("minecraft:oak_fence"))] as $f
+        | ($f | map(select(.[1] >= ($floorY - 5) and .[1] <= ($floorY - 1)))) as $below
         | ($f | map(select(.[1] == $beamY))) as $atY
-        | { between: ($atY | map(select(.[$sec] > $lo and .[$sec] < $hi)) | length),
-            onlegs: ($atY | map(select(.[$sec] == $lo or .[$sec] == $hi)) | length),
+        | ($f | map(select(.[1] == $aboveY))) as $above
+        | { between: ($below | map(select(.[$sec] > $lo and .[$sec] < $hi)) | length),
+            onlegs: ($below | map(select(.[$sec] == $lo or .[$sec] == $hi)) | length),
             row: ($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length),
+            above_row: ($above | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length),
             cell: (($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station))
-                    | .[0]) // [0, 0, 0]) }' "$SCRATCH/hanging.json")
-    ROW_N=$(echo "$BEAM_JSON" | jq -r '.row')
-    BETWEEN_N=$(echo "$BEAM_JSON" | jq -r '.between')
-    ONLEGS_N=$(echo "$BEAM_JSON" | jq -r '.onlegs')
+                    | .[0]) // [0, 0, 0]) }' "$SCRATCH/braces.json")
+    ROW_N=$(echo "$BRACE_JSON" | jq -r '.row')
+    BETWEEN_N=$(echo "$BRACE_JSON" | jq -r '.between')
+    ONLEGS_N=$(echo "$BRACE_JSON" | jq -r '.onlegs')
+    ABOVE_ROW_N=$(echo "$BRACE_JSON" | jq -r '.above_row')
     ROW_WANT=$((HI - LO - 1))
-    echo "  hanging beam: y=$BY between=$BETWEEN_N onlegs=$ONLEGS_N stationRow=$ROW_N/$ROW_WANT (facing $FACING)"
-    if [ "$ROW_N" = "$ROW_WANT" ] && [ "$ONLEGS_N" = 0 ]; then
-        BEAM_LO=$LO; BEAM_HI=$HI; BEAM_Y=$BY; BEAM_BETWEEN=$BETWEEN_N
-        BEAM_AT=$(echo "$BEAM_JSON" | jq -r '.cell | .[0], .[1], .[2]' | tr '\n' ' ')
+    echo "  below-floor braces: floor=$Y1 y=$BY between=$BETWEEN_N onlegs=$ONLEGS_N stationRow=$ROW_N/$ROW_WANT aboveRowAtFloorPlus5=$ABOVE_ROW_N/$ROW_WANT (facing $FACING)"
+    if [ "$ROW_N" = "$ROW_WANT" ] && [ "$ONLEGS_N" = 0 ] && [ "$ABOVE_ROW_N" -lt "$ROW_WANT" ]; then
+        BRACE_LO=$LO; BRACE_HI=$HI; BRACE_Y=$BY; BRACE_BETWEEN=$BETWEEN_N
+        BRACE_ABOVE_ROW=$ABOVE_ROW_N
+        BRACE_AT=$(echo "$BRACE_JSON" | jq -r '.cell | .[0], .[1], .[2]' | tr '\n' ' ')
         break
     fi
 done
-[ -n "$BEAM_AT" ] \
-    || fail "no placed corridor hung a complete support beam between its leg lines (SELFTEST=$SELFTEST)"
-read -r BX BYY BZ <<<"$BEAM_AT"
-BEAM_STATE=$(block_at "$BX" "$BYY" "$BZ")
-echo "ctl block $BX $BYY $BZ -> $BEAM_STATE (a hanging beam cell between legs at [$BEAM_LO, $BEAM_HI])"
-case "$BEAM_STATE" in
+[ -n "$BRACE_AT" ] \
+    || fail "no placed corridor hung complete below-floor braces between its leg lines (SELFTEST=$SELFTEST)"
+read -r BX BYY BZ <<<"$BRACE_AT"
+BRACE_STATE=$(block_at "$BX" "$BYY" "$BZ")
+echo "ctl block $BX $BYY $BZ -> $BRACE_STATE (a below-floor brace cell between legs at [$BRACE_LO, $BRACE_HI])"
+case "$BRACE_STATE" in
     minecraft:oak_fence*) ;;
-    *) fail "the hanging beam cell at $BX $BYY $BZ reads $BEAM_STATE" ;;
+    *) fail "the below-floor brace cell at $BX $BYY $BZ reads $BRACE_STATE" ;;
 esac
-# Screenshot legs: stand beside the beam and capture the frame for the vision check.
-if [ -n "${BEAM_SHOT:-}" ]; then
-    # Night vision so the underground frame is readable; stand three blocks north of the
-    # beam row's centre at beam height and shoot before gravity pulls the player away.
-    ctl command "effect give @s minecraft:night_vision infinite 0" >/dev/null 2>&1 || true
-    ctl tp "$((BX + 2)).5 $((BYY + 1)) $((BZ - 3)).5" >/dev/null 2>&1 || true
-    ctl wait 3 >/dev/null
-    ctl screenshot "$BEAM_SHOT" >/dev/null 2>&1 || echo "screenshot failed (recorded, parsed counts stand)" >&2
-    echo "screenshot -> $BEAM_SHOT" >&2
-    ctl command "effect clear @s minecraft:night_vision" >/dev/null 2>&1 || true
-fi
-echo "  hanging supports: between=$BEAM_BETWEEN (need >= $HANGING_MIN), legs [$BEAM_LO, $BEAM_HI] at y $BEAM_Y, SELFTEST=$SELFTEST"
-[ "$BEAM_BETWEEN" -ge "$HANGING_MIN" ] \
-    || fail "no $HANGING_MIN-cell hanging beam between the leg lines: $BEAM_BETWEEN"
+echo "  below-floor braces: between=$BRACE_BETWEEN (need >= $BRACE_MIN), legs [$BRACE_LO, $BRACE_HI] at y $BRACE_Y, above-floor beam row=$BRACE_ABOVE_ROW (incomplete), SELFTEST=$SELFTEST"
+[ "$BRACE_BETWEEN" -ge "$BRACE_MIN" ] \
+    || fail "no $BRACE_MIN-cell below-floor brace span between the leg lines: $BRACE_BETWEEN"
 
 say "G: the room's conditional decorations — covered-ceiling bars, half-chance crafting table"
 # Both decorations are rolls, not guaranteed signatures: bars need a covered ceiling cell
@@ -2314,8 +2316,8 @@ echo "$CONFIG_LAST" | grep -q ': config .*smallShaftSpawnRate=1 ' \
 
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
-echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
-echo "      oak_fence beam between legs [$BEAM_LO, $BEAM_HI] at y=$BEAM_Y read back at $BEAM_AT;"
+echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); below-floor"
+echo "      oak_fence braces between legs [$BRACE_LO, $BRACE_HI] at y=$BRACE_Y read back at $BRACE_AT;"
 echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused,"
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"

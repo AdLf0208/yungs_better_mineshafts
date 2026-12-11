@@ -796,9 +796,12 @@ impl Piece {
 
     /// `BigTunnel.generateLegsVariant1/2`: the corridor's two leg lines run the length of the
     /// segment on the columns the palette's `legVariant` names, each leg reaching down to the
-    /// ground the way a wall's does, and a support beam hangs between the lines at the vault's
-    /// spring line (`runtime::hanging_support_cells`) — the palette's support block, on the
-    /// columns strictly between the legs and never on a leg column.
+    /// ground the way a wall's does, and braces hang BELOW the floor between the lines
+    /// (`runtime::below_floor_brace_cells`) — the palette's support block, on the columns
+    /// strictly between the legs at local y −1/−2, never on a leg column and never above
+    /// the floor. The braces are written unconditionally (not air-only like upstream's
+    /// `replaceAirOrChains`): embedded in the terrain below the floor they are invisible
+    /// in solid ground, so overwriting it changes no visible block above the floor.
     fn corridor_legs(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
         for x in runtime::corridor_leg_columns(w + 1, self.palette.leg_variant) {
             for z in 0..=d {
@@ -809,8 +812,10 @@ impl Piece {
                 self.leg(ctx, x, z);
             }
         }
-        for [x, y, z] in runtime::hanging_support_cells(w + 1, d + 1, self.palette.leg_variant) {
-            self.set_if_air(ctx, [x, y, z], self.blocks.support);
+        for [x, y, z] in runtime::below_floor_brace_cells(w + 1, d + 1, self.palette.leg_variant) {
+            if self.visible(ctx, [x, y, z]) {
+                self.set(ctx, [x, y, z], self.blocks.support);
+            }
         }
     }
 
