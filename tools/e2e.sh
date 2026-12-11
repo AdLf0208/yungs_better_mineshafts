@@ -112,6 +112,15 @@
 #      floor row and supports, checks the interior is carved air, and reads one
 #      floor cell back with `ctl block`.
 #   SELFTEST=11   leg O demanding an impossible tunnel count (100000): FAIL + EXIT:1.
+#   P. minecart entities + the room's furnace/barrel payloads (0.2.12):
+#      `/bettermineshafts last` counts the carts its corridor/branch pieces
+#      carry (`minecarts N`, the precomputed centre-line rule). The leg stands
+#      in a cart-bearing corridor's box and confirms a cart entity inside it
+#      (`ctl entities` by type and `ctl state`'s carts), its cell read back as
+#      a rail; then, in a room-bearing start's brick-floor column, it reads a
+#      furnace cell back and lists its coal with `ctl container`, plus the
+#      room's loot barrel cell.
+#   SELFTEST=12   leg P demanding an impossible minecart count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -408,6 +417,9 @@ DUNGEON_MIN=1
 # Leg O's counterfactual: no placed start shows 100000 surface tunnels.
 TUNNEL_MIN=1
 [ "$SELFTEST" = 11 ] && TUNNEL_MIN=100000
+# Leg P's counterfactual: no placed start carries 100000 minecarts.
+MINECART_MIN=1
+[ "$SELFTEST" = 12 ] && MINECART_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -1671,6 +1683,238 @@ for cand in "${TUNNEL_CANDS[@]}"; do
 done
 [ -n "$TUNNEL_CELL" ] || fail "no scanned tunnel box held a plank floor over a carved interior"
 
+say "P: minecart entities on rail-bearing pieces + the room's furnace and barrel payloads"
+# `/bettermineshafts last`'s summary counts the carts its corridor/branch
+# pieces carry (`minecarts N` — the precomputed centre-line rule the writers
+# emit from, `runtime::minecart_cells_for_piece`). The leg sweeps placements
+# until the readout total reaches its target, stands inside a cart-bearing
+# corridor's box and confirms a cart entity there (`ctl entities` by type,
+# `ctl state`'s carts), reads its cell back as a rail, then finds a
+# workstation room by its brick floor and reads its furnace (coal via
+# `ctl container`) and loot barrel cells back.
+CART_READOUT=0
+CART_CANDS=()
+ROOM_CHUNKS=()
+analyse_cart_last() { # chunk-label last-text
+    local plabel=$1 ptext=$2 pn prooms pline pbody pkind _pidx _pboxword prest
+    local px1 py1 pz1 pdots px2 py2 pz2 pfword pfacing
+    pn=$(printf '%s\n' "$ptext" | grep -oE 'minecarts [0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+    [ -n "$pn" ] || pn=0
+    CART_READOUT=$((CART_READOUT + pn))
+    prooms=$(printf '%s\n' "$ptext" | grep -oE '(^|[^a-z])room [0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+    if [ "${prooms:-0}" -ge 1 ]; then
+        ROOM_CHUNKS+=("$plabel")
+    fi
+    if [ "$pn" -ge 1 ]; then
+        while IFS= read -r pline; do
+            pbody=${pline#*: }
+            read -r pkind _pidx _pboxword prest <<<"$pbody"
+            prest=${prest//[\[\],]/ }
+            read -r px1 py1 pz1 pdots px2 py2 pz2 pfword pfacing _ptail <<<"$prest"
+            [ -n "$pfacing" ] || continue
+            case "$pfacing" in south|north|east|west) ;; *) continue ;; esac
+            if [ "$pkind" = corridor ]; then
+                CART_CANDS+=("$px1|$py1|$pz1|$px2|$py2|$pz2|$pfacing|$plabel")
+            fi
+        done < <(printf '%s\n' "$ptext" | grep -E ': corridor [0-9]+ box ' || true)
+    fi
+}
+cart_sweep() { # cx1 cx2 cz1 cz2 skip target
+    local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5 target=$6
+    local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+    ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+    go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+    local cx cz sx sz placed last
+    for cx in $(seq "$cx1" "$cx2"); do
+        for cz in $(seq "$cz1" "$cz2"); do
+            if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                continue
+            fi
+            if [ "$skip" = 2 ] && [ "$cx" -ge 57 ] && [ "$cx" -le 71 ] && [ "$cz" -ge 57 ] && [ "$cz" -le 71 ]; then
+                continue
+            fi
+            sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+            placed=$(place "$OAK" "$sx" "$sz")
+            case "$placed" in
+                Generated\ structure\ \"$OAK\"*) ;;
+                *) echo "  chunk $cx,$cz: $placed"; continue ;;
+            esac
+            last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+            analyse_cart_last "$cx,$cz" "$last"
+            if [ "$CART_READOUT" -ge "$target" ] && [ "${#CART_CANDS[@]}" -ge 1 ]; then
+                echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                echo "  minecarts at chunk $cx,$cz: readout=$CART_READOUT"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+CART_TARGET=$MINECART_MIN
+if [ "$CART_TARGET" != 100000 ]; then CART_TARGET=6; fi
+cart_sweep 61 67 61 67 0 "$CART_TARGET" || true
+if [ "$CART_READOUT" -lt "$CART_TARGET" ]; then
+    echo "  minecarts readout=$CART_READOUT (target $CART_TARGET); widening the sweep"
+    cart_sweep 57 71 57 71 1 "$CART_TARGET" || true
+fi
+if [ "$CART_TARGET" != 100000 ] && [ "$CART_READOUT" -lt "$CART_TARGET" ]; then
+    echo "  minecarts readout=$CART_READOUT; widening once more (default mode only)"
+    cart_sweep 53 75 53 75 2 "$CART_TARGET" || true
+fi
+echo "  minecarts: readout=$CART_READOUT (need >= $MINECART_MIN), corridors=${#CART_CANDS[@]}, SELFTEST=$SELFTEST"
+[ "$CART_READOUT" -ge "$MINECART_MIN" ] \
+    || fail "no placed start's readout carried $MINECART_MIN minecart(s) (readout $CART_READOUT)"
+# Confirm a cart entity inside a cart-bearing corridor's box. Measured at
+# this pin (probe-minecart): `ctl entities` lists only mobs/items/orbs and
+# `ctl state`'s carts answer is null in the integrated client, while the
+# carts themselves exist server-side (a type selector kills them). So the
+# leg asks the server with a bounding-box entity selector per cart type
+# (`execute if entity @e[type=...,x=,y=,z=,dx=,dy=,dz=]`, marker parsed from
+# the reply; the `kill` form with a parsed count is the fallback), logs the
+# `ctl entities` reply for the record, and reads a rail cell of the box back.
+CART_KIND=""; CART_CELL=""; CART_CHUNK=""; CART_TRIES=0
+for cand in "${CART_CANDS[@]}"; do
+    IFS='|' read -r PX1 PY1 PZ1 PX2 PY2 PZ2 PFACING PLABEL <<<"$cand" || true
+    read -r PCX PCZ <<<"${PLABEL/,/ }"
+    go_to_site $((PCX * 16)) $((PCZ * 16))
+    resync $((PCX * 16)) $((PCZ * 16))
+    ctl tp $(( (PX1 + PX2) / 2 )).5 $((PY1 + 2)) $(( (PZ1 + PZ2) / 2 )).5 >/dev/null 2>&1 || true
+    ctl wait 20 >/dev/null
+    CART_TRIES=$((CART_TRIES + 1))
+    DX=$((PX2 - PX1)); DY=$((PY2 - PY1)); DZ=$((PZ2 - PZ1))
+    ENT_REPLY=$(ctl entities 48 minecraft:chest_minecart | jq -c '{entities: [.entities[]? | {type, pos}], tracked}')
+    echo "  cart check at chunk $PLABEL corridor [$PX1,$PY1,$PZ1]..[$PX2,$PY2,$PZ2] facing $PFACING: ctl entities chest_minecart -> $ENT_REPLY (vehicles are not listed at this pin)"
+    FOUND_KIND=""
+    for ckind in chest tnt; do
+        SEL="@e[type=minecraft:${ckind}_minecart,x=$PX1,y=$PY1,z=$PZ1,dx=$DX,dy=$DY,dz=$DZ]"
+        EXEC_REPLY=$(ctl command "execute if entity $SEL run say BMS-CART-$ckind" | chat_all)
+        echo "  execute if entity $SEL -> $EXEC_REPLY"
+        if echo "$EXEC_REPLY" | grep -q "BMS-CART-$ckind"; then
+            FOUND_KIND="minecraft:${ckind}_minecart"
+            break
+        fi
+        KILL_REPLY=$(ctl command "kill $SEL" | chat_all)
+        echo "  kill $SEL -> $KILL_REPLY"
+        if echo "$KILL_REPLY" | grep -qE 'Killed [1-9]'; then
+            FOUND_KIND="minecraft:${ckind}_minecart"
+            break
+        fi
+    done
+    if [ -n "$FOUND_KIND" ]; then
+        ctl blocks "$PX1" "$PY1" "$PZ1" "$PX2" "$PY2" "$PZ2" > "$SCRATCH/cart-corridor.json"
+        R_POS=$(pos_in_box "$SCRATCH/cart-corridor.json" minecraft:rail)
+        if [ "$R_POS" = null ]; then
+            R_POS=$(pos_in_box "$SCRATCH/cart-corridor.json" minecraft:powered_rail)
+        fi
+        read -r CART_X CART_Y CART_Z <<<"$(echo "$R_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        CART_STATE=$(block_at "$CART_X" "$CART_Y" "$CART_Z")
+        echo "ctl block $CART_X $CART_Y $CART_Z -> $CART_STATE (a rail cell of the corridor the $FOUND_KIND stands in, chunk $PLABEL)"
+        case "$CART_STATE" in
+            minecraft:rail*|minecraft:powered_rail*) ;;
+            *) fail "the cart corridor's rail cell at $CART_X $CART_Y $CART_Z reads $CART_STATE" ;;
+        esac
+        CART_KIND=$FOUND_KIND
+        CART_CELL="$CART_X $CART_Y $CART_Z"; CART_CHUNK=$PLABEL
+        break
+    fi
+    if [ "$CART_TRIES" -ge 20 ]; then
+        echo "  cart candidates exhausted after $CART_TRIES corridors"
+        break
+    fi
+done
+[ -n "$CART_CELL" ] || fail "no cart entity was found inside a cart-bearing corridor's box (readout $CART_READOUT, tried $CART_TRIES corridors)"
+# The room's general payloads: sweep room-bearing starts (the cart sweep may
+# have stopped before one), then scan their brick-floor columns for a furnace
+# holding coal and the room's loot barrel.
+if [ "${#ROOM_CHUNKS[@]}" -lt 4 ]; then
+    ROOM_CHUNKS=()
+    room_sweep() { # cx1 cx2 cz1 cz2 skip
+        local cx1=$1 cx2=$2 cz1=$3 cz2=$4 skip=$5
+        local bx1=$((cx1 * 16)) bx2=$((cx2 * 16 + 15)) bz1=$((cz1 * 16)) bz2=$((cz2 * 16 + 15))
+        ctl command "forceload add $bx1 $bz1 $bx2 $bz2" >/dev/null 2>&1 || true
+        go_to_site $(( (cx1 + cx2) / 2 * 16 )) $(( (cz1 + cz2) / 2 * 16 ))
+        local cx cz sx sz placed last
+        for cx in $(seq "$cx1" "$cx2"); do
+            for cz in $(seq "$cz1" "$cz2"); do
+                if [ "$skip" = 1 ] && [ "$cx" -ge 61 ] && [ "$cx" -le 67 ] && [ "$cz" -ge 61 ] && [ "$cz" -le 67 ]; then
+                    continue
+                fi
+                sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+                placed=$(place "$OAK" "$sx" "$sz")
+                case "$placed" in
+                    Generated\ structure\ \"$OAK\"*) ;;
+                    *) continue ;;
+                esac
+                last=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+                analyse_cart_last "$cx,$cz" "$last"
+                if [ "${#ROOM_CHUNKS[@]}" -ge 4 ]; then
+                    echo "  chunk $cx,$cz: $(echo "$last" | grep -m1 'last start')"
+                    return 0
+                fi
+            done
+        done
+        return 1
+    }
+    room_sweep 61 67 61 67 0 || room_sweep 57 71 57 71 1 || true
+fi
+if [ "${#ROOM_CHUNKS[@]}" -ge 1 ]; then
+    ROOM_CHUNKS=($(printf '%s\n' "${ROOM_CHUNKS[@]}" | sort -u))
+fi
+echo "  room-bearing chunks for the furnace sweep: ${ROOM_CHUNKS[*]:-none}"
+FURNACE_CELL=""; BARREL_CELL=""; COAL_N=0; FURNACE_CHUNK=""
+for rlabel in "${ROOM_CHUNKS[@]}"; do
+    [ -n "$FURNACE_CELL" ] && break
+    read -r RCX RCZ <<<"${rlabel/,/ }"
+    go_to_site $((RCX * 16)) $((RCZ * 16))
+    resync $((RCX * 16)) $((RCZ * 16))
+    for dx in -32 -16 0 16 32; do
+        [ -n "$FURNACE_CELL" ] && break
+        for dz in -32 -16 0 16 32; do
+            [ -n "$FURNACE_CELL" ] && break
+            box $((RCX * 16 + dx)) $((RCZ * 16 + dz)) "$SCRATCH/room-payload.json"
+            BRICKS=$(( $(count_of "$SCRATCH/room-payload.json" minecraft:stone_bricks) + $(count_of "$SCRATCH/room-payload.json" minecraft:mossy_stone_bricks) + $(count_of "$SCRATCH/room-payload.json" minecraft:cracked_stone_bricks) ))
+            FURNACES=$(count_of "$SCRATCH/room-payload.json" minecraft:furnace)
+            BARRELS=$(count_of "$SCRATCH/room-payload.json" minecraft:barrel)
+            echo "  room column chunk $((RCX + dx / 16)),$((RCZ + dz / 16)) (start $rlabel): bricks=$BRICKS furnace=$FURNACES barrel=$BARRELS"
+            # The workstation room's signature is its brick floor; a column
+            # without one is a zombie room's barrel, not this slice's cell.
+            if [ "$BRICKS" -lt 30 ] || [ "$FURNACES" -lt 1 ]; then
+                continue
+            fi
+            F_POS_LIST=$(jq -c '[.blocks[] | select(.[3] | startswith("minecraft:furnace")) | .[0:3]]' "$SCRATCH/room-payload.json")
+            while IFS=$'\t' read -r FX FY FZ; do
+                [ -n "$FX" ] || continue
+                F_STATE=$(block_at "$FX" "$FY" "$FZ")
+                CONT=$(ctl container "$FX" "$FY" "$FZ" 2>&1 || true)
+                echo "ctl block $FX $FY $FZ -> $F_STATE (a workstation room's furnace at chunk $rlabel); ctl container -> $CONT"
+                case "$F_STATE" in
+                    minecraft:furnace*) ;;
+                    *) continue ;;
+                esac
+                F_COAL=$(echo "$CONT" | jq -r '[.slots[]? | select(.item == "minecraft:coal")] | map(.count) | add // 0' 2>/dev/null || echo 0)
+                if [ "${F_COAL:-0}" -ge 1 ]; then
+                    FURNACE_CELL="$FX $FY $FZ"; COAL_N=$F_COAL; FURNACE_CHUNK=$rlabel
+                    if [ "$BARRELS" -ge 1 ]; then
+                        B_POS=$(pos_in_box "$SCRATCH/room-payload.json" minecraft:barrel)
+                        read -r BX2 BY2 BZ2 <<<"$(echo "$B_POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+                        B_STATE=$(block_at "$BX2" "$BY2" "$BZ2")
+                        echo "ctl block $BX2 $BY2 $BZ2 -> $B_STATE (the workstation room's loot barrel at chunk $rlabel)"
+                        case "$B_STATE" in
+                            minecraft:barrel*) BARREL_CELL="$BX2 $BY2 $BZ2" ;;
+                            *) echo "  barrel cell reads $B_STATE; listed but not claimed" ;;
+                        esac
+                    fi
+                    break
+                fi
+                echo "  furnace at $FX $FY $FZ holds no coal (slot-1 zero roll); trying the next"
+            done < <(echo "$F_POS_LIST" | jq -r '.[] | .[0], .[1], .[2]' | paste - - -)
+        done
+    done
+done
+[ -n "$FURNACE_CELL" ] || fail "no workstation-room furnace holding coal was read back in a brick-floor column"
+[ -n "$BARREL_CELL" ] || fail "no workstation-room loot barrel was read back in the furnace's brick-floor column"
+echo "  minecarts+furnace: readout=$CART_READOUT, cart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), furnace coal=$COAL_N at $FURNACE_CELL (chunk $FURNACE_CHUNK), barrel at $BARREL_CELL, SELFTEST=$SELFTEST"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -1679,4 +1923,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back"

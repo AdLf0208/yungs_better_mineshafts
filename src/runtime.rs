@@ -42,6 +42,14 @@ pub const WORKSTATION_SPAWN_RATE: f32 = 0.025;
 pub const WORKSTATION_DUNGEON_SPAWN_RATE: f32 = 0.25;
 pub const SMALL_SHAFT_SPAWN_RATE: f32 = 0.07;
 pub const COBWEB_SPAWN_RATE: f32 = 0.15;
+/// `ConfigModule.SpawnRates` minecart rates (`ConfigModule.java:31-34`), per
+/// centre-line cell of the corridor/branch the cart stands on:
+/// `generateChestCarts`/`generateTntCarts` in `BigTunnel`/`SmallTunnel` roll
+/// once per local z at `LOCAL_X_END / 2, 1, z`.
+pub const MAIN_SHAFT_CHEST_MINECART_SPAWN_RATE: f32 = 0.01;
+pub const MAIN_SHAFT_TNT_MINECART_SPAWN_RATE: f32 = 0.0025;
+pub const SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE: f32 = 0.00125;
+pub const SMALL_SHAFT_TNT_MINECART_SPAWN_RATE: f32 = 0.0025;
 pub const SMALL_SHAFT_PIECE_CHAIN_LENGTH: i32 = 9;
 
 /// `BigTunnel.SECONDARY_AXIS_LEN`, `Y_AXIS_LEN`, `MAIN_AXIS_LEN` (secondary × height × length).
@@ -744,10 +752,20 @@ impl Assembly {
         self.pieces.len()
     }
 
-    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 0)`.
+    /// The carts this start's rail-bearing pieces carry, by
+    /// [`minecart_cells_for_piece`] — the same precomputed rule the writers
+    /// emit from, so the readout and the world agree on the count.
+    pub fn minecart_count(&self) -> usize {
+        self.pieces
+            .iter()
+            .map(|piece| minecart_cells_for_piece(piece).len())
+            .sum()
+    }
+
+    /// The readout's one-line summary: `9 pieces (entrance 1, corridor 3, branch 3, stairs 1, turns 1, intersections 0, intersections5 0, room 2, ore deposits 0, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0)`.
     pub fn summary(&self) -> String {
         let mut text = format!(
-            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {}, tunnels {})",
+            "{} pieces (entrance {}, corridor {}, branch {}, stairs {}, turns {}, intersections {}, intersections5 {}, room {}, ore deposits {}, zombie rooms {}, dungeons {}, tunnels {}, minecarts {})",
             self.total(),
             self.count(PieceKind::Entrance),
             self.count(PieceKind::Corridor),
@@ -761,6 +779,7 @@ impl Assembly {
             self.count(PieceKind::ZombieVillagerRoom),
             self.count(PieceKind::SideRoomDungeon),
             self.count(PieceKind::SurfaceTunnel),
+            self.minecart_count(),
         );
         if self.truncated {
             text.push_str(", truncated by the budget");
@@ -1686,6 +1705,81 @@ pub fn hanging_support_cells(width: i32, length: i32, variant: LegVariant) -> Ve
     cells
 }
 
+/// The two cart kinds upstream's corridor/branch writers place
+/// (`BigTunnel.java:404-424`, `SmallTunnel.java:131-139,193-200`): chest carts
+/// carry the abandoned-mineshaft loot table; TNT carts carry nothing. There
+/// is no furnace or plain cart anywhere in the jar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinecartKind {
+    /// `MinecartChest` with `chests/abandoned_mineshaft` loot.
+    Chest,
+    /// `MinecartTNT`.
+    Tnt,
+}
+
+impl MinecartKind {
+    /// The entity id the pin's minecart loader reads (`CartKind::from_id`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chest => "minecraft:chest_minecart",
+            Self::Tnt => "minecraft:tnt_minecart",
+        }
+    }
+
+    /// The rider's word for the kind, as a log line would say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chest => "chest",
+            Self::Tnt => "tnt",
+        }
+    }
+}
+
+/// The minecart cells of one rail-bearing run, as `(local z, kind)` pairs:
+/// per centre-line cell one draw against the chest rate and, when it misses,
+/// one against the TNT rate (upstream's two passes,
+/// `generateChestCarts` then `generateTntCarts`, with the chest winning a
+/// shared cell). Drawn from the piece's own seed, salted so the cart stream
+/// does not replay the support/gravel stream of the same piece. Precomputed
+/// like the supports, so the readout's count and every chunk pass agree.
+pub fn minecart_cells(
+    length: i32,
+    chest_rate: f32,
+    tnt_rate: f32,
+    seed: u64,
+) -> Vec<(i32, MinecartKind)> {
+    let mut random = VanillaRandom::new((seed ^ 0x9e37_79b9_7f4a_7c15) as i64);
+    let mut carts = Vec::new();
+    for z in 0..length {
+        if random.next_f32() < chest_rate {
+            carts.push((z, MinecartKind::Chest));
+        } else if random.next_f32() < tnt_rate {
+            carts.push((z, MinecartKind::Tnt));
+        }
+    }
+    carts
+}
+
+/// The carts one piece carries: only the corridor and branch writers place
+/// carts (upstream's `BigTunnel`/`SmallTunnel` are the only pieces with
+/// `generateChestCarts`/`generateTntCarts`), at their shaft's rates. Every
+/// other kind — entrance, stairs, turn, intersections, rooms, end pieces,
+/// surface tunnel — carries none.
+pub fn minecart_cells_for_piece(piece: &PieceSpec) -> Vec<(i32, MinecartKind)> {
+    let (chest, tnt) = match piece.kind {
+        PieceKind::Corridor => (
+            MAIN_SHAFT_CHEST_MINECART_SPAWN_RATE,
+            MAIN_SHAFT_TNT_MINECART_SPAWN_RATE,
+        ),
+        PieceKind::Branch => (
+            SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE,
+            SMALL_SHAFT_TNT_MINECART_SPAWN_RATE,
+        ),
+        _ => return Vec::new(),
+    };
+    minecart_cells(piece.dims()[2], chest, tnt, piece_seed(&piece.bounds))
+}
+
 /// `BigTunnel.buildGravelDeposits`: with `chance` over each z, a pile on the left when the draw is
 /// below half the chance and on the right when it is below the whole one. `(z, right)`.
 pub fn gravel_piles(length: i32, chance: f32, seed: u64) -> Vec<(i32, bool)> {
@@ -2048,7 +2142,7 @@ mod tests {
         assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 1);
         assert_eq!(
             assembly.summary(),
-            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0)"
+            "16 pieces (entrance 1, corridor 4, branch 4, stairs 3, turns 1, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 1, tunnels 0, minecarts 1)"
         );
         assert!(!assembly.truncated);
         assert!(assembly.total() <= MAX_PIECES);
@@ -2283,7 +2377,7 @@ mod tests {
         assert!(first.refusal.is_none());
         assert_eq!(
             first.summary(),
-            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0)"
+            "15 pieces (entrance 1, corridor 4, branch 6, stairs 2, turns 0, intersections 0, intersections5 0, room 1, ore deposits 1, zombie rooms 0, dungeons 0, tunnels 0, minecarts 0)"
         );
         let lines = status_lines();
         assert_eq!(lines.len(), 3);
@@ -2306,6 +2400,72 @@ mod tests {
             lines[2].contains("branch 6"),
             "the readout names the branch kind"
         );
+    }
+
+    #[test]
+    fn a_seed_sweep_finds_minecarts_only_on_rail_bearing_pieces() {
+        // Slice 15: carts are written only by the corridor and branch writers,
+        // on their centre rail line. A sweep over real assemblies must find
+        // carts, every cart must belong to a corridor/branch piece, and no
+        // other kind (entrance, stairs, turns, intersections, rooms, tunnels)
+        // may carry one.
+        let mut carts = 0usize;
+        let mut chest = 0usize;
+        let mut tnt = 0usize;
+        for seed in 0..2000_i64 {
+            let assembly = assemble_with(seed);
+            for piece in &assembly.pieces {
+                let cells = minecart_cells_for_piece(piece);
+                match piece.kind {
+                    PieceKind::Corridor | PieceKind::Branch => {
+                        let length = piece.dims()[2];
+                        for (z, kind) in &cells {
+                            assert!(
+                                *z >= 0 && *z < length,
+                                "seed {seed}: cart at z {z} outside its piece (length {length})"
+                            );
+                            carts += 1;
+                            match kind {
+                                MinecartKind::Chest => chest += 1,
+                                MinecartKind::Tnt => tnt += 1,
+                            }
+                        }
+                        let mut zs: Vec<i32> = cells.iter().map(|(z, _)| *z).collect();
+                        zs.sort_unstable();
+                        zs.dedup();
+                        assert_eq!(zs.len(), cells.len(), "seed {seed}: two carts on one cell");
+                    }
+                    _ => assert!(
+                        cells.is_empty(),
+                        "seed {seed}: a {:?} piece carries a minecart",
+                        piece.kind
+                    ),
+                }
+            }
+        }
+        assert!(
+            carts >= 1,
+            "no seed in 0..2000 placed a minecart (found {carts})"
+        );
+        assert!(
+            chest >= 1,
+            "no chest minecart in 0..2000 (chest {chest}, tnt {tnt})"
+        );
+        // Every cart's entity stays on the centre line the rails occupy.
+        assert_eq!(MinecartKind::Chest.id(), "minecraft:chest_minecart");
+        assert_eq!(MinecartKind::Tnt.id(), "minecraft:tnt_minecart");
+    }
+
+    #[test]
+    fn the_minecart_rates_are_the_config_defaults() {
+        // `ConfigModule.SpawnRates` (`:31-34`): per centre-line cell.
+        assert_eq!(MAIN_SHAFT_CHEST_MINECART_SPAWN_RATE, 0.01);
+        assert_eq!(MAIN_SHAFT_TNT_MINECART_SPAWN_RATE, 0.0025);
+        assert_eq!(SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE, 0.00125);
+        assert_eq!(SMALL_SHAFT_TNT_MINECART_SPAWN_RATE, 0.0025);
+        // Upstream places chest and TNT carts only: no furnace or plain cart.
+        assert_eq!(MinecartKind::Chest.name(), "chest");
+        assert_eq!(MinecartKind::Tnt.name(), "tnt");
     }
 
     #[test]

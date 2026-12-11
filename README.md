@@ -45,14 +45,15 @@ The jar's worldgen data **and** the structure type it needs, in one native packa
   toward the first drop-off, supports and all.
 - **Biome decorations** (snow, lush, dripstone, cactus, dead bush, mushroom) are not placed: the
   piece context has neither a biome nor configured features.
-- **Minecarts, chests, furnaces and barrels** are not added (their payloads are unverified).
+- **Minecarts, furnaces and barrels** are added (chest/TNT cart entities on the corridor and branch
+rail lines, workstation-room furnaces with coal and a loot barrel).
 - **Vanilla mineshafts still generate** beside this mod's (upstream turns them off with a mixin;
   the SDK has no equivalent hook).
 
 ## Layout
 
 ```
-horizon-mod.toml    the manifest (id, version 0.2.2, api 0.2, [native] pins)
+horizon-mod.toml    the manifest (id, version 0.2.12, api 0.2, [native] pins)
 Cargo.toml          the crate (depends on the fetched SDK's horizon-mod-api)
 src/lib.rs          the one #[mod_api::horizon_mod] impl Hooks
 src/runtime.rs      the pure layout logic and its tests (no mod_api type)

@@ -1,6 +1,6 @@
 id = "bettermineshafts"
 name = "YUNG's Better Mineshafts"
-version = "0.2.11"
+version = "0.2.12"
 description = """YUNG's Better Mineshafts 5.1.1 for Horizon: the mod's own mineshaft geometry, generated in
 Rust behind an SDK structure type. The jar has no templates at all (0 .nbt, 0 pools, 0 processor
 lists) — its mineshaft is a Java structure type that builds ten piece classes in code — so this
@@ -21,8 +21,8 @@ and the structure's own config.
 /bettermineshafts last reports the start just generated. A saved piece box and its opening
 lengths are validated and clamped before generation. The terrain-driven surface tunnel
 (a five-wide passage carved out of the shaft's top toward the drop-off the sampled
-surface ring finds) is generated too. Minecarts and biome decorations remain recorded
-gaps in notes.md."""
+surface ring finds) is generated too. Biome decorations remain a recorded
+gap in notes.md; minecart entities and the general furnace/barrel payloads are written."""
 authors = ["YUNGNICKYOUNG", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's

@@ -153,9 +153,9 @@ changes nothing in the writers (recorded below).
 - **biome decorations** (`snow`, `cactus`, `dead bush`, `mushroom`, `lush`, `dripstone`) — upstream
   places **configured features** and asks the biome; `PieceContext` has no biome and no feature
   placement (`structure_type.rs:286-323`).
-- **minecarts, chests, furnaces, barrels** — they need entity/block-entity payloads whose exact NBT
-  the port cannot verify without a launcher, and `LevelRef::set_block` drops block entities. No
-  loot table is carried either (the jar has none; upstream uses `chests/abandoned_mineshaft`).
+- **minecarts, chests, furnaces, barrels** — done in slices 12/13/15 (spawner, dungeon chests,
+  zombie barrel, then cart entities and the room's furnace/barrel) in the pin's verified payload
+  shapes.
 - **loot/torch on branch walls**: the torch placement is implemented as supports and cobwebs only;
   wall torches need the wall behind them and are not written.
 
@@ -296,10 +296,9 @@ original suite) could not see it — the lesson is recorded in **Traps**.
 - **Five piece kinds:** turns, layered intersections 4/5, ore deposits, zombie-villager rooms and
   side-room dungeons (`BetterMineshaftGenerator.java:63-103`). The **stair** is ported (slice 3,
   below); a turn also needs `TurnDirection` in the saved tag and a direction change.
-- **Minecarts, chests, furnaces, barrels:** not attempted in this slice. `PieceContext::entity` and
-  `block_entity` (`structure_type.rs:319-322`) exist and the launcher leg can verify their payloads
-  now, so this is next-slice work rather than an API gap; `LevelRef::set_block` still drops block
-  entities, so those need `block_entity` and not a state write.
+- **Minecarts, furnaces, barrels — done (slice 15):** chest/TNT cart entities on the corridor/
+  branch rail lines and the workstation room's furnace/barrel payloads, in the pin's own shapes.
+  What remains of that family is only the config file that would re-rate them.
 - **A palette block outside `REQUESTED_BLOCKS`:** `Registrar::block_key`
   (`horizon-mod-vocab/src/parts/blocks.rs:133`) is the only name→key route and it is registration
   time only, so a data pack that names a new block makes that structure's start `None`. The table
@@ -2410,5 +2409,206 @@ start's corridor box, and read the cell it stands on back with `ctl block`.
 
 After that: general furnace/barrel block-entity payloads outside the
 dungeon/zombie writers; the biome decorations stay
+`blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+`blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 15 — minecart entities + the room's furnace/barrel payloads (0.2.12), 2026-12-11
+
+**Taken from slice 14's `## Next slice`**: *"Minecart entities
+(`PieceContext::entity` payloads — the chest-minecart shape is the pin's own
+mineshaft's) and the general furnace/barrel payloads: the last entity family
+the jar's pieces write that the port does not."* Version **0.2.11 → 0.2.12**
+at the unchanged pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins `e59da909…`), `content`/`deep`, LGPL-3.0-only rank 1. No publishing
+(the orchestrator appends green slices to the open request for this id).
+
+### Gate — per-payload verdicts (measured before any code)
+
+- **`PieceContext::entity` — PRESENT.**
+  `ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/world/structure_type.rs:319`
+  (`fn entity(&mut self, nbt: Compound)`), implemented by the mod adapter at
+  `crates/horizon-client/src/game/modding/native_structure_types.rs:212`
+  (forwards to `world.entity`, logs a refusal on error), over the legacy
+  `PieceWorld::entity` (`legacy.rs:118` → `add_entity`); the decoration world
+  stores the NBT into the chunk (`generator_decoration.rs:1377,1429` → `:658`)
+  and the `/place structure` caller spawns the returned entities
+  (`commands/place.rs:236-243`). No `blocked(<symbol>)` outcome.
+- **Pin vanilla-mineshaft chest-cart shape — PRESENT and copied.**
+  `crates/horizon-world/src/worldgen/structure/mineshaft.rs:602-640`
+  (`minecart_chest`): `spawn_nbt(id, pos, false, false)` (`legacy.rs:882-905`)
+  with `HasTicked: 1b`, `Fire: 0s`, `Pos` at the block centre +0.5 on every
+  axis, `LootTable: minecraft:chests/abandoned_mineshaft`, `LootTableSeed`.
+- **General `block_entity` payloads — PRESENT** (`structure_type.rs:322`),
+  already exercised by the slice-12/13 spawner/chest/barrel writers. The
+  furnace item shape is the pin's `encode_items`
+  (`crates/horizon-items/src/item_nbt.rs:162-185`): `{Slot, id, count: Int}`.
+
+### Upstream inventory (shallow clone `YUNGs-Better-Mineshafts@1.21.1`, deleted after)
+
+- **Carts: chest and TNT only** — no furnace or plain cart anywhere.
+  `BigTunnel.generateChestCarts/generateTntCarts` (`BigTunnel.java:404-424`:
+  `mainShaftChestMinecartSpawnRate = 0.01`, TNT `0.0025`, per local z at
+  `[LOCAL_X_END/2, 1, z]`, requiring only a non-air below-cell) and
+  `SmallTunnel` likewise (`SmallTunnel.java:131-139,193-200`: chest `0.00125`,
+  TNT `0.0025`). Rates from `ConfigModule.java:31-34`. Chest carts carry the
+  abandoned-mineshaft table (`setLootTable(..., nextLong())`).
+- **Room furnaces/barrel** (`SideRoom.java:122-146`): furnace 1 at `[2,1,1]`
+  and furnace 2 at `[1,1,1]`, each on a `nextInt(2) == 0` roll, facing
+  hard-coded `NORTH`, slot 1 holding `nextInt(33)` coal; then the barrel at
+  `[LOCAL_X_END-1, 1, 1]` (local x=8 in the port's 10-wide room) on a
+  `nextInt(4) == 0` roll, facing up, abandoned-mineshaft loot.
+
+### What it adds
+
+- **`runtime::MinecartKind` + `minecart_cells`/`minecart_cells_for_piece`** —
+  the pure rule: corridor pieces roll chest `0.01` / TNT `0.0025`, branch
+  pieces chest `0.00125` / TNT `0.0025`, per centre-line cell, from the
+  piece's seeded decoration stream (salted so it does not replay the
+  support/gravel stream), chest winning a shared cell (upstream's two passes
+  can both fire on one cell; the port precomputes one stream). Every other
+  kind returns no cells — carts exist only on rail-bearing pieces.
+- **Writers** (`pieces::minecarts`, called after `rails` in both the corridor
+  and branch writers): emits `ctx.entity(minecart_payload(...))` at a ruled
+  cell only in the chunk pass holding it, only where this pass actually
+  wrote a rail (or powered rail) under it and the floor is solid.
+  **Deviation recorded:** upstream asks only for a non-air below-cell; the
+  port additionally requires the rail its own `rails` pass wrote, so a cart
+  never floats on a railless cell (the brief's rail-bearing rule). The
+  readout therefore counts ruled cells; a ruled cell can occasionally have
+  no rail under it in its pass and carry no cart.
+- **Payloads** (`pieces::{minecart_payload, furnace_payload,
+  loot_container_payload}`): the pin shapes above; the zombie barrel and
+  dungeon chests were refactored onto the shared loot helper (same bytes).
+- **Room writer**: the two furnaces (facing derived as `facing.opposite()` —
+  upstream's hard-coded `NORTH` is the slice-3/9/10/11/12 defect class; local
+  north is the doorway side, as the zombie room's door) each with a
+  `furnace_payload(coal)` (`nextInt(33)`, a zero roll an empty slot list),
+  and the loot barrel at `[w-1, 1, 1]` with the shared loot payload.
+  `minecraft:furnace` joins `REQUESTED_BLOCKS` (96 → 97).
+- **Readout**: the summary gains `minecarts N` (`Assembly::minecart_count`,
+  the same precomputed rule). No new saved fields: entity/block-entity
+  payloads are not piece fields, so every pre-0.2.12 saved tag loads
+  unchanged (the payload-shape tests pin the NBT instead).
+
+### Harness defects found and fixed while gating
+
+- **Leg P's corridor parser** swallowed the corridor line's trailing
+  `legs edge at [..]` words into the facing variable (`read` assigns the
+  remainder to the last name), so zero candidates were collected
+  (`readout=47, corridors=0`). Fixed with a tail variable and verified
+  offline against a synthetic readout before the rerun.
+- **`ctl entities` cannot confirm a cart at this pin**: `entities_value`
+  lists mobs, dropped items and orbs only, and `ctl state`'s `carts` answers
+  null in the integrated client — measured by probe (a type selector killed
+  6 chest minecarts server-side while both surfaces showed none). Leg P
+  therefore confirms with a server-side bounding-box selector
+  (`execute if entity @e[type=minecraft:chest_minecart,x=,y=,z=,dx=,dy=,dz=]`,
+  marker parsed; `kill` count as fallback) and logs the `ctl entities`
+  reply for the record. The brief's `ctl entities` confirmation is recorded
+  as this deviation, with the probe evidence.
+- **The first room scanned had simply missed its rolls** (and a room can
+  hang several chunks from its start): the furnace sweep now collects up to
+  four room-bearing starts and scans 5×5 columns around each.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/minecart-red.log`, remote runner,
+exit 101): the seed sweep and payload tests against the missing API
+(`MinecartKind`, `minecart_cells_for_piece`, rates, `minecart_payload`,
+`furnace_payload`, `loot_container_payload` — 18 compile errors naming them).
+Green: **63 passed, 0 failed** (five new tests: the rail-bearing seed sweep
+over seeds 0..2000, the config-rate table, and the three payload shapes).
+Pinned summaries gained `minecarts N` (probe `minecarts 0`, seed 75
+`minecarts 1`).
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every compile/test/package/e2e step — remote-forwarded — except two scoped local steps: `cargo fmt --manifest-path` (the remote runner does not pull source edits back) and the `launcher-game.sh build` game build (the slice-13/14 local shape))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **63 passed, 0 failed** (red in `minecart-red.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **110,112 B**, SHA-256 `c17851d9684bc6eb44334900c1732aa59a0cbad03567ca734605bf0f29062230`, **42 entries**, version **0.2.12** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| ladder log | `evidence/bettermineshafts/minecart-ladder.log` (`CHECK_EXIT:0`) |
+| e2e default (legs A–P) | **PASS + `E2E EXIT:0`** (`e2e-minecart-default.log`): leg P readout `minecarts 6` at sweep exit (26 by the leg's end); cart confirmed inside corridor `[975,4,929]..[983,11,952]` at chunk 61,61 (`execute if entity @e[type=minecraft:chest_minecart,...] -> [Player…] BMS-CART-chest`), rail read back `ctl block 979 5 929 -> minecraft:rail`; room furnace `ctl block 985 -37 965 -> minecraft:furnace`, `ctl container -> {"slots":[null,{"count":30,"item":"minecraft:coal"},null]}`; barrel `ctl block 985 -37 971 -> minecraft:barrel` |
+| e2e `SELFTEST=12` | **FAIL + `E2E EXIT:1`** (`e2e-minecart-selftest12.log`): demanded 100000 minecarts; the widened sweeps read **225** — `FAIL: no placed start's readout carried 100000 minecart(s) (readout 225)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-minecart-control.log`): id refused, ladder/rail/planks/ice/fence/iron-bars/crafting-table all 0 in the site column |
+| prior legs | A–O green in the same default run (probe readout with the new `minecarts 0` field, surface tunnel, side-room dungeon, ore/zombie, intersections I4/I5, turns, supports, branch all re-asserted) |
+
+Leg P verbatim (default run):
+
+```
+== P: minecart entities on rail-bearing pieces + the room's furnace and barrel payloads ==
+  minecarts: readout=6 (need >= 1), corridors=12, SELFTEST=0
+  cart check at chunk 61,61 corridor [975,4,929]..[983,11,952] facing north: ctl entities chest_minecart -> {"entities":[],...} (vehicles are not listed at this pin)
+  execute if entity @e[type=minecraft:chest_minecart,x=975,y=4,z=929,dx=8,dy=7,dz=23] -> [Player…] BMS-CART-chest
+ctl block 979 5 929 -> minecraft:rail (a rail cell of the corridor the minecraft:chest_minecart stands in, chunk 61,61)
+ctl block 985 -37 965 -> minecraft:furnace (a workstation room's furnace at chunk 63,62); ctl container -> {"slots":[null,{"count":30,"item":"minecraft:coal"},null]}
+ctl block 985 -37 971 -> minecraft:barrel (the workstation room's loot barrel at chunk 63,62)
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+No screenshot was taken this slice: the claim is about a server-side entity
+and container contents, and the parsed selector/`ctl container` replies are
+the evidence (stated per the vision ruling). The two diagnostic probes
+(`minecart-probe.log`, `room-probe.log` in `evidence/bettermineshafts/`)
+are kept; their scripts were deleted with the slice.
+
+### Changelog — 0.2.12
+
+- **New:** minecart entities on the corridor/branch rail lines — chest carts
+  (abandoned-mineshaft loot) and TNT carts at `ConfigModule`'s rates, written
+  as `PieceContext::entity` payloads in the pin's vanilla-mineshaft shape,
+  only where the piece's rail pass wrote a rail. The summary counts
+  `minecarts N`.
+- **New:** the workstation room's general payloads — two furnaces on
+  one-in-two rolls holding `nextInt(33)` coal in slot 1, and the one-in-four
+  loot barrel, as `block_entity` payloads reusing the dungeon/zombie shapes.
+- **Known gaps** unchanged apart from the carts and the room payloads: the
+  config file is not carried (defaults are compiled in); biome decorations
+  stay `blocked(no-biome-or-feature-placement)`; vanilla mineshaft
+  suppression stays `blocked(no-disable-vanilla-structure-hook)`; branch
+  wall torches are not written and the branch spawn model is the port's
+  per-segment simplification (see `## Next slice`).
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **minecart entities (chest + TNT)** | tested — unit seed sweep (carts only on corridor/branch pieces, cells in range, both kinds drawn; red before the kind existed), payload-shape test against the pin's mineshaft shape; leg P: readout `minecarts` ≥ 1, server-side bounding-box selector confirms a chest cart inside the placed corridor box, a rail cell of that box read back; `SELFTEST=12` counterfactual FAIL (225 seen vs 100000 demanded). `ctl entities` does not list vehicles at this pin (measured), hence the selector |
+| **general furnace/barrel payloads (workstation room)** | tested — payload-shape tests (coal in slot 1, zero roll empty, loot table+seed); leg P: furnace cell read back with `ctl block`, coal 30 in slot 1 read back with `ctl container`, barrel cell read back, all in a brick-floor room column |
+| biome decorations | blocked — `PieceContext` has no biome and no configured-feature placement |
+| vanilla mineshaft suppression, config file | blocked / not carried (standing gaps) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Branch wall torches** (`SmallTunnel.generateTorches`, `SmallTunnel.java:124,203-215`):
+upstream rolls `torchSpawnRate / 2` (0.01) per centre-line-adjacent z and,
+off `supports`, hangs a wall torch on the branch wall — the one decoration
+pass the branch writer still drops ("torch placement is implemented as
+supports and cobwebs only", slice 1). It fits `content`/`deep`: a
+`wall_torch` state facing the passage centre (derived from the piece's
+facing, as every other facing-dependent write in this port), rolled in
+`write_branch` after the supports it must skip, with its block requested at
+startup. No new saved fields (a torch is a block, not piece state).
+
+The fail-capable assertions: (unit) a seed sweep over `assemble` finds
+branch pieces whose ruled torch cells sit on a side wall facing the centre
+line, never on a support station, with the support cells unchanged when the
+torch roll misses; (in game) place `bettermineshafts:mineshaft_oak` across
+the forceloaded chunks, parse a branch box from `/bettermineshafts last`,
+scan it with `ctl blocks` for `minecraft:wall_torch` and read one torch
+cell (with its facing state) back at its own coordinate. `SELFTEST=13`
+demanding an impossible torch count keeps the leg red-capable.
+
+After that: the branch spawn-rate model (upstream rolls both sides of every
+corridor segment at `smallShaftSpawnRate`; the port's one-roll-per-segment
+model gives ~25 % of starts a branch against upstream's ~94 %), the config
+file, and the below-floor corridor-leg braces; the biome decorations stay
 `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
 `blocked(no-disable-vanilla-structure-hook)`.

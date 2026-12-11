@@ -35,8 +35,8 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    self, BlockRef, Box3, Facing, LegVariant, Opening, OreType, Palette, PieceKind, PieceSpec,
-    Randomizer, TurnDirection, Weighted,
+    self, BlockRef, Box3, Facing, LegVariant, MinecartKind, Opening, OreType, Palette, PieceKind,
+    PieceSpec, Randomizer, TurnDirection, Weighted,
 };
 
 /// How far a leg reaches down before the port stops looking for ground.
@@ -126,6 +126,8 @@ pub struct Resolved {
     pub anvil: BlockState,
     pub smithing_table: BlockState,
     pub blast_furnace: BlockState,
+    /// The workstation room's furnaces, in [`LADDER_FACINGS`] order.
+    pub furnaces: [BlockState; 4],
     /// Top-half cobblestone stairs, in [`LADDER_FACINGS`] order.
     pub cobble_stairs_top: [BlockState; 4],
     /// Top-half inner-corner cobblestone stairs: shape (0 = inner_right,
@@ -202,6 +204,11 @@ impl Resolved {
         } else {
             self.iron_door_lower[facing_index(facing)]
         }
+    }
+
+    /// A workstation-room furnace facing `facing`.
+    pub fn furnace(&self, facing: Facing) -> BlockState {
+        self.furnaces[facing_index(facing)]
     }
 
     /// A black-bed half facing `facing` (`head` for the head half).
@@ -284,12 +291,17 @@ pub fn resolve(
     for ore in OreType::ALL {
         ore_blocks.push(state(&BlockRef::new(ore.block_id()))?);
     }
+    let mut furnaces = Vec::new();
     let mut cobble_stairs_top = Vec::new();
     let mut iron_door_lower = Vec::new();
     let mut iron_door_upper = Vec::new();
     let mut black_bed_foot = Vec::new();
     let mut black_bed_head = Vec::new();
     for facing in LADDER_FACINGS {
+        furnaces.push(state(&BlockRef::with(
+            "minecraft:furnace",
+            &[("facing", facing.name())],
+        ))?);
         cobble_stairs_top.push(state(&BlockRef::with(
             "minecraft:cobblestone_stairs",
             &[("facing", facing.name()), ("half", "top")],
@@ -389,6 +401,9 @@ pub fn resolve(
         anvil: state(&BlockRef::new("minecraft:anvil"))?,
         smithing_table: state(&BlockRef::new("minecraft:smithing_table"))?,
         blast_furnace: state(&BlockRef::new("minecraft:blast_furnace"))?,
+        furnaces: <[BlockState; 4]>::try_from(furnaces).map_err(|_| {
+            StructureError("bettermineshafts: the furnace table is the wrong length".into())
+        })?,
         cobble_stairs_top: <[BlockState; 4]>::try_from(cobble_stairs_top).map_err(|_| {
             StructureError("bettermineshafts: the stair table is the wrong length".into())
         })?,
@@ -449,6 +464,71 @@ fn resolve_randomizer(
         default: resolve_state(metadata, &randomizer.default)?,
         entries,
     })
+}
+
+/// The abandoned-mineshaft loot table every container this mod rolls uses
+/// (upstream's `BuiltInLootTables.ABANDONED_MINESHAFT`).
+pub const MINESHAFT_LOOT_TABLE: &str = "minecraft:chests/abandoned_mineshaft";
+
+/// A loot container's block-entity payload (`RandomizableContainer`):
+/// `{id, LootTable, LootTableSeed}` — the shape the pin's own mineshaft and
+/// the zombie-room barrel / dungeon chests already write.
+pub fn loot_container_payload(id: &str, seed: i64) -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("id".into(), Tag::String(id.into()));
+    nbt.insert("LootTable".into(), Tag::String(MINESHAFT_LOOT_TABLE.into()));
+    nbt.insert("LootTableSeed".into(), Tag::Long(seed));
+    nbt
+}
+
+/// A furnace block entity holding `coal` coal in slot 1 (`SideRoom.java:126-127`):
+/// `{id: minecraft:furnace, Items: [{Slot: 1b, id: minecraft:coal, count}]}`,
+/// the pin's `encode_items` shape. A zero roll is an empty slot list, exactly
+/// upstream's `new ItemStack(Items.COAL, 0)`.
+pub fn furnace_payload(coal: i32) -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("id".into(), Tag::String("minecraft:furnace".into()));
+    let items = if coal > 0 {
+        let mut item = Compound::new();
+        item.insert("Slot".into(), Tag::Byte(1));
+        item.insert("id".into(), Tag::String("minecraft:coal".into()));
+        item.insert("count".into(), Tag::Int(coal));
+        vec![Tag::Compound(item)]
+    } else {
+        Vec::new()
+    };
+    nbt.insert("Items".into(), Tag::List(items));
+    nbt
+}
+
+/// A minecart entity's saved NBT, in the pin's own vanilla-mineshaft shape
+/// (`mineshaft.rs:602-640`): `spawn_nbt(id, pos, false, false)` with
+/// `HasTicked: 1b` and `Fire: 0s` as the proto chunk saves a fresh cart,
+/// `Pos` at the block centre half a block up, and — chest carts only — the
+/// abandoned-mineshaft loot table and its seed.
+pub fn minecart_payload(kind: MinecartKind, pos: [i32; 3], seed: i64) -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert("id".into(), Tag::String(kind.id().into()));
+    let centre = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]) + 0.5,
+        f64::from(pos[2]) + 0.5,
+    ];
+    nbt.insert(
+        "Pos".into(),
+        Tag::List(centre.iter().map(|v| Tag::Double(v.to_bits())).collect()),
+    );
+    nbt.insert(
+        "Rotation".into(),
+        Tag::List(vec![Tag::Float(0f32.to_bits()), Tag::Float(0f32.to_bits())]),
+    );
+    nbt.insert("HasTicked".into(), Tag::Byte(1));
+    nbt.insert("Fire".into(), Tag::Short(0));
+    if kind == MinecartKind::Chest {
+        nbt.insert("LootTable".into(), Tag::String(MINESHAFT_LOOT_TABLE.into()));
+        nbt.insert("LootTableSeed".into(), Tag::Long(seed));
+    }
+    nbt
 }
 
 /// One piece of a mineshaft, ready to place.
@@ -855,6 +935,7 @@ impl Piece {
         self.corridor_supports(ctx, w, d);
         self.corridor_legs(ctx, w, d);
         self.rails(ctx, w / 2, d);
+        self.minecarts(ctx, w / 2);
         self.lanterns(ctx, w, d);
         self.gravel(ctx, w, d);
         self.vines(ctx, w, d);
@@ -975,6 +1056,38 @@ impl Piece {
         }
     }
 
+    /// `generateChestCarts`/`generateTntCarts`: a cart on the centre rail
+    /// line (`LOCAL_X_END / 2, 1, z`) where the precomputed
+    /// [`runtime::minecart_cells_for_piece`] rule puts one and this pass
+    /// actually wrote a rail under it. Upstream asks only that the cell
+    /// below the cart is not air; the port also requires the rail its own
+    /// `rails` pass wrote, so a cart never floats on a railless cell (the
+    /// brief's rail-bearing rule). The entity is written only in the chunk
+    /// pass that holds the cell.
+    fn minecarts(&self, ctx: &mut dyn PieceContext, centre_x: i32) {
+        for (z, kind) in runtime::minecart_cells_for_piece(&self.spec) {
+            let local = [centre_x, 1, z];
+            if !self.visible(ctx, local) {
+                continue;
+            }
+            let on_rail = self.get(ctx, local).is_some_and(|state| {
+                state == self.blocks.rail || state == self.blocks.powered_rail
+            });
+            let floor_solid = self
+                .get(ctx, [centre_x, 0, z])
+                .is_some_and(|state| !ctx.is_air(state));
+            if on_rail && floor_solid {
+                let seed = if kind == MinecartKind::Chest {
+                    ctx.random().next_long()
+                } else {
+                    0
+                };
+                let pos = self.spec.local_to_world(local);
+                ctx.entity(minecart_payload(kind, pos, seed));
+            }
+        }
+    }
+
     fn lanterns(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
         let mut z = 0;
         while z <= d {
@@ -1083,6 +1196,7 @@ impl Piece {
             self.cobwebs(ctx, [1, 3, z - 1], [w - 1, 3, z + 1]);
         }
         self.rails(ctx, w / 2, d);
+        self.minecarts(ctx, w / 2);
         self.vines(ctx, w, d);
     }
 
@@ -1592,14 +1706,10 @@ impl Piece {
         self.set(ctx, [w - 1, 1, 1], self.blocks.barrel_up);
         if self.visible(ctx, [w - 1, 1, 1]) {
             let seed = ctx.random().next_long();
-            let mut nbt = Compound::new();
-            nbt.insert("id".into(), Tag::String("minecraft:barrel".into()));
-            nbt.insert(
-                "LootTable".into(),
-                Tag::String("minecraft:chests/abandoned_mineshaft".into()),
+            ctx.block_entity(
+                self.spec.local_to_world([w - 1, 1, 1]),
+                loot_container_payload("minecraft:barrel", seed),
             );
-            nbt.insert("LootTableSeed".into(), Tag::Long(seed));
-            ctx.block_entity(self.spec.local_to_world([w - 1, 1, 1]), nbt);
         }
         // Button inside the door (`:154`), anvil (`:157`), and the decoration
         // block's three-way roll (`:160-165`).
@@ -1672,14 +1782,10 @@ impl Piece {
             self.set(ctx, cell, self.blocks.chest);
             if self.visible(ctx, cell) {
                 let seed = ctx.random().next_long();
-                let mut nbt = Compound::new();
-                nbt.insert("id".into(), Tag::String("minecraft:chest".into()));
-                nbt.insert(
-                    "LootTable".into(),
-                    Tag::String("minecraft:chests/abandoned_mineshaft".into()),
+                ctx.block_entity(
+                    self.spec.local_to_world(cell),
+                    loot_container_payload("minecraft:chest", seed),
                 );
-                nbt.insert("LootTableSeed".into(), Tag::Long(seed));
-                ctx.block_entity(self.spec.local_to_world(cell), nbt);
             }
         }
     }
@@ -1735,9 +1841,37 @@ impl Piece {
                 previous_x = x;
             }
         }
+        // The two furnaces (`SideRoom.java:122-138`): each on a one-in-two
+        // roll at local `[2,1,1]` then `[1,1,1]`, holding `nextInt(33)` coal
+        // in slot 1. Upstream hard-codes the furnace facing `NORTH` whatever
+        // the piece's facing (the slice-3/9/10/11/12 defect class); the port
+        // faces them back toward the room's doorway, local north
+        // (`facing.opposite()`), as the zombie room's door does.
+        for cell in [[2, 1, 1], [1, 1, 1]] {
+            if ctx.random().next_int_bound(2) == 0 {
+                self.set(ctx, cell, self.blocks.furnace(self.spec.facing.opposite()));
+                if self.visible(ctx, cell) {
+                    let coal = ctx.random().next_int_bound(33);
+                    ctx.block_entity(self.spec.local_to_world(cell), furnace_payload(coal));
+                }
+            }
+        }
         // A crafting table, upstream's half-chance decoration.
         if self.roll(ctx) < 0.5 {
             self.set(ctx, [3, 1, 1], self.blocks.crafting_table);
+        }
+        // The loot barrel (`SideRoom.java:143-146`): one-in-four at the far
+        // end of the same row, facing up, on the abandoned-mineshaft table.
+        if ctx.random().next_int_bound(4) == 0 {
+            let cell = [w - 1, 1, 1];
+            self.set(ctx, cell, self.blocks.barrel_up);
+            if self.visible(ctx, cell) {
+                let seed = ctx.random().next_long();
+                ctx.block_entity(
+                    self.spec.local_to_world(cell),
+                    loot_container_payload("minecraft:barrel", seed),
+                );
+            }
         }
         if self.spec.downstairs {
             // Entrance to the dungeon below (`SideRoom.postProcess:148-156`):
@@ -2663,5 +2797,83 @@ mod tests {
                 "{name} is in a carried config but not requested at startup"
             );
         }
+    }
+
+    #[test]
+    fn a_chest_minecart_payload_matches_the_pins_mineshaft_shape() {
+        // The pin's own vanilla mineshaft (`mineshaft.rs:602-640`):
+        // `spawn_nbt` with `HasTicked`/`Fire`, `Pos` at the block centre
+        // half a block up, then the abandoned-mineshaft loot table + seed.
+        let payload = Tag::Compound(minecart_payload(MinecartKind::Chest, [10, -20, 30], 4242));
+        assert_eq!(
+            payload.get("id"),
+            Some(&Tag::String("minecraft:chest_minecart".into()))
+        );
+        assert_eq!(payload.get("HasTicked"), Some(&Tag::Byte(1)));
+        assert_eq!(payload.get("Fire"), Some(&Tag::Short(0)));
+        assert_eq!(
+            payload.get("LootTable"),
+            Some(&Tag::String("minecraft:chests/abandoned_mineshaft".into()))
+        );
+        assert_eq!(payload.get("LootTableSeed"), Some(&Tag::Long(4242)));
+        let Some(Tag::List(pos)) = payload.get("Pos") else {
+            panic!("a minecart payload carries Pos: {payload:?}");
+        };
+        let coords: Vec<f64> = pos
+            .iter()
+            .map(|tag| match tag {
+                Tag::Double(bits) => f64::from_bits(*bits),
+                other => panic!("Pos entries are doubles: {other:?}"),
+            })
+            .collect();
+        assert_eq!(coords, vec![10.5, -19.5, 30.5]);
+        // A TNT cart carries no loot table.
+        let tnt = Tag::Compound(minecart_payload(MinecartKind::Tnt, [10, -20, 30], 4242));
+        assert_eq!(
+            tnt.get("id"),
+            Some(&Tag::String("minecraft:tnt_minecart".into()))
+        );
+        assert!(
+            tnt.get("LootTable").is_none(),
+            "a TNT cart has no loot: {tnt:?}"
+        );
+    }
+
+    #[test]
+    fn a_furnace_payload_carries_its_coal_in_slot_one() {
+        // `SideRoom.java:122-138`: slot 1 holds `nextInt(33)` coal; the saved
+        // item shape is `{Slot, id, count}` (`encode_items` at the pin).
+        let payload = Tag::Compound(furnace_payload(7));
+        assert_eq!(
+            payload.get("id"),
+            Some(&Tag::String("minecraft:furnace".into()))
+        );
+        let Some(Tag::List(items)) = payload.get("Items") else {
+            panic!("a loaded furnace carries Items: {payload:?}");
+        };
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.get("Slot"), Some(&Tag::Byte(1)));
+        assert_eq!(item.get("id"), Some(&Tag::String("minecraft:coal".into())));
+        assert_eq!(item.get("count"), Some(&Tag::Int(7)));
+        // A zero roll is an empty slot, exactly upstream's `ItemStack(COAL, 0)`.
+        let empty = Tag::Compound(furnace_payload(0));
+        assert_eq!(empty.get("Items"), Some(&Tag::List(Vec::new())));
+    }
+
+    #[test]
+    fn a_loot_container_payload_carries_its_table_and_seed() {
+        // The shared shape behind the zombie barrel, the dungeon chests and
+        // the workstation room's barrel.
+        let payload = Tag::Compound(loot_container_payload("minecraft:barrel", 99));
+        assert_eq!(
+            payload.get("id"),
+            Some(&Tag::String("minecraft:barrel".into()))
+        );
+        assert_eq!(
+            payload.get("LootTable"),
+            Some(&Tag::String("minecraft:chests/abandoned_mineshaft".into()))
+        );
+        assert_eq!(payload.get("LootTableSeed"), Some(&Tag::Long(99)));
     }
 }
