@@ -16,9 +16,46 @@ use mod_api::{
 
 use crate::pieces::{self, Piece};
 use crate::runtime::{
-    self, BlockRef, DecorationChances, LayoutRequest, LegVariant, Palette, Randomizer, Roll,
-    SurfaceRing, Weighted,
+    self, BlockRef, Config, DecorationChances, LayoutRequest, LegVariant, Palette, Randomizer,
+    Roll, SurfaceRing, Weighted,
 };
+
+/// The mod id, which is also its resource namespace.
+pub const MOD_ID: &str = runtime::MOD_ID;
+
+/// The registered config's file name, relative to the game's `config/`
+/// folder (or a world's `serverconfig/`, where that copy was read): the
+/// pin's `<mod id>-server.toml` for this mod's `ConfigKind::Server` file.
+pub const CONFIG_FILE: &str = "bettermineshafts-server.toml";
+
+/// The settings in force: parsed from the loaded config by the
+/// `config_loading`/`config_reloading` hooks in `lib.rs`, read at
+/// generation time by `find_generation_point`. A static because the
+/// registered structure type is a unit struct the game owns, not the
+/// `Hooks` value; a `Mutex` because generation runs on worker threads.
+static SETTINGS: std::sync::Mutex<Config> = std::sync::Mutex::new(Config::DEFAULT);
+
+/// The settings in force right now.
+pub fn current_config() -> Config {
+    *SETTINGS.lock().expect("the settings slot is not poisoned")
+}
+
+/// Store the settings parsed from a loaded config file's text.
+pub fn load_config(text: &str) {
+    *SETTINGS.lock().expect("the settings slot is not poisoned") = Config::parse(text);
+}
+
+/// A server config unloaded (its world stopped): back to the jar defaults
+/// until the next world's config loads.
+pub fn unload_config() {
+    *SETTINGS.lock().expect("the settings slot is not poisoned") = Config::DEFAULT;
+}
+
+/// The default text registered for the config file: `ConfigModule`'s keys
+/// at the jar defaults.
+pub fn config_default_text() -> String {
+    Config::DEFAULT.format()
+}
 
 /// The type the jar's data-pack structures name: `"type": "bettermineshafts:mineshaft"`.
 pub struct MineshaftType;
@@ -34,10 +71,18 @@ impl StructureType for MineshaftType {
         let seed = ctx.seed();
         let (world_min_y, world_max_y) = (ctx.min_y(), ctx.max_y());
 
-        // Upstream's first draw, then the floor inside the config's range (`-55..=30`).
+        // The settings in force: the world's server config, loaded before
+        // this world opened (`config_loading`, `lib.rs`).
+        let config = current_config();
+        // Upstream's first draw, then the floor inside the config's range
+        // (`minY..=maxY`, defaults `-55..=30`); an inverted range generates
+        // nothing instead of drawing against a non-positive bound.
         ctx.random().next_double();
-        let range = runtime::CONFIG_MAX_Y - runtime::CONFIG_MIN_Y + 1;
-        let drawn = ctx.random().next_int_bound(range) + runtime::CONFIG_MIN_Y;
+        let range = config.max_y - config.min_y + 1;
+        if range <= 0 {
+            return None;
+        }
+        let drawn = ctx.random().next_int_bound(range) + config.min_y;
         // The shaft's surface is the lowest sample over its 5×5
         // (`VerticalEntrance.determineDirection:304-321`), and the ring around it is
         // what the surface-tunnel choice reads — both from the generation heightmap,
@@ -63,6 +108,7 @@ impl StructureType for MineshaftType {
             world_max_y,
             budget: runtime::MAX_PIECES,
             leg_variant: palette.leg_variant,
+            config,
         };
         let assembly = {
             let mut random = EngineRoll(ctx.random());
@@ -77,8 +123,12 @@ impl StructureType for MineshaftType {
             .pieces
             .iter()
             .map(|spec| {
-                Arc::new(Piece::new(spec.clone(), palette.clone(), blocks.clone()))
-                    as Arc<dyn StructurePiece>
+                Arc::new(Piece::new(
+                    spec.clone(),
+                    palette.clone(),
+                    blocks.clone(),
+                    config,
+                )) as Arc<dyn StructurePiece>
             })
             .collect();
         Some(FoundStructure {
@@ -95,7 +145,12 @@ impl StructureType for MineshaftType {
     ) -> Result<Arc<dyn StructurePiece>, StructureError> {
         let (spec, palette) = pieces::piece_from_tag(tag)?;
         let blocks = Arc::new(pieces::resolve(metadata, &palette)?);
-        Ok(Arc::new(Piece::new(spec, palette, blocks)))
+        Ok(Arc::new(Piece::new(
+            spec,
+            palette,
+            blocks,
+            current_config(),
+        )))
     }
 }
 
@@ -338,6 +393,14 @@ fn lines_for_start(chunk: &[i32; 2], assembly: &runtime::Assembly) -> Vec<String
         assembly.start[2],
         assembly.summary(),
     )];
+    // The settings this start was generated with, so a reader can parse the
+    // configured effect (branch counts under a re-rated sweep) against the
+    // file that was in force at generation time.
+    lines.push(format!(
+        "{}: {}",
+        runtime::MOD_ID,
+        assembly.config.readout()
+    ));
     // Every branch-corridor piece, in assembly order beside the stairs it is chained with:
     // a run reads top to bottom, each box starting where the previous segment ended.
     for (index, piece) in assembly.pieces.iter().enumerate() {
@@ -438,7 +501,15 @@ pub fn declare_commands(commands: &mut Vec<Command>) {
 pub fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
     let path: Vec<&str> = event.command.literals.iter().map(String::as_str).collect();
     let lines = match path.as_slice() {
-        ["bettermineshafts"] | ["bettermineshafts", "status"] => runtime::status_lines(),
+        ["bettermineshafts"] | ["bettermineshafts", "status"] => {
+            let mut lines = runtime::status_lines();
+            lines.push(format!(
+                "{}: {}",
+                runtime::MOD_ID,
+                current_config().readout()
+            ));
+            lines
+        }
         ["bettermineshafts", "last"] => {
             let mut chunk = [0; 2];
             let mut given = 0;

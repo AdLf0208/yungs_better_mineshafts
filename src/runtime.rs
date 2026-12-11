@@ -76,6 +76,271 @@ pub const SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE: f32 = 0.00125;
 pub const SMALL_SHAFT_TNT_MINECART_SPAWN_RATE: f32 = 0.0025;
 pub const SMALL_SHAFT_PIECE_CHAIN_LENGTH: i32 = 9;
 
+/// The mod's own settings (`ConfigModule.java:4-36`, NeoForge ranges in
+/// `ConfigSpawnRatesNeoForge.java` / `ConfigOresNeoForge.java` /
+/// `BMConfigNeoForge.java`): every key upstream bakes from its config file,
+/// threaded through [`LayoutRequest`] instead of compiled in. The file the
+/// game loads is the pin's `<mod id>-server.toml` (`ConfigKind::Server`,
+/// parsed in `support`); [`Config::parse`] is a tolerant TOML reader (flat
+/// keys under `[ores]` / `[spawnRates]`, missing or malformed values keep
+/// the jar default, out-of-range values clamp to the spec's `defineInRange`
+/// bounds) and [`Config::format`] writes the default file back. One key has
+/// no consumer yet: `disable_vanilla_mineshafts` is parsed and stored but
+/// the pin has no vanilla-structure-disable hook, so it changes nothing
+/// (recorded-not-threaded; see `notes.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub disable_vanilla_mineshafts: bool,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub ores_enabled: bool,
+    /// Cobble, coal, iron, redstone, gold, lapis, emerald, diamond weights.
+    pub ore_weights: [i32; 8],
+    pub lantern_spawn_rate: f32,
+    pub torch_spawn_rate: f32,
+    pub workstation_spawn_rate: f32,
+    pub workstation_dungeon_spawn_rate: f32,
+    pub small_shaft_spawn_rate: f32,
+    pub cobweb_spawn_rate: f32,
+    pub small_shaft_chest_minecart_spawn_rate: f32,
+    pub small_shaft_tnt_minecart_spawn_rate: f32,
+    pub main_shaft_chest_minecart_spawn_rate: f32,
+    pub main_shaft_tnt_minecart_spawn_rate: f32,
+    pub zombie_villager_room_spawn_rate: i32,
+    pub small_shaft_piece_chain_length: i32,
+}
+
+impl Config {
+    /// Upstream's defaults (`ConfigModule.java:4-36`): the compiled-in rates
+    /// every earlier slice used, so the default request reproduces them.
+    pub const DEFAULT: Self = Self {
+        disable_vanilla_mineshafts: true,
+        min_y: CONFIG_MIN_Y,
+        max_y: CONFIG_MAX_Y,
+        ores_enabled: true,
+        ore_weights: [50, 20, 9, 7, 7, 3, 3, 1],
+        lantern_spawn_rate: LANTERN_SPAWN_RATE,
+        torch_spawn_rate: TORCH_SPAWN_RATE,
+        workstation_spawn_rate: WORKSTATION_SPAWN_RATE,
+        workstation_dungeon_spawn_rate: WORKSTATION_DUNGEON_SPAWN_RATE,
+        small_shaft_spawn_rate: SMALL_SHAFT_SPAWN_RATE,
+        cobweb_spawn_rate: COBWEB_SPAWN_RATE,
+        small_shaft_chest_minecart_spawn_rate: SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE,
+        small_shaft_tnt_minecart_spawn_rate: SMALL_SHAFT_TNT_MINECART_SPAWN_RATE,
+        main_shaft_chest_minecart_spawn_rate: MAIN_SHAFT_CHEST_MINECART_SPAWN_RATE,
+        main_shaft_tnt_minecart_spawn_rate: MAIN_SHAFT_TNT_MINECART_SPAWN_RATE,
+        zombie_villager_room_spawn_rate: ZOMBIE_VILLAGER_ROOM_ROLL_MAX,
+        small_shaft_piece_chain_length: SMALL_SHAFT_PIECE_CHAIN_LENGTH,
+    };
+
+    /// Parse a loaded config file's text over the defaults: sections
+    /// `[ores]` / `[spawnRates]`, `key = value` lines, `#` comments.
+    /// Rates clamp to `0..=1`, ore weights and the zombie percent to
+    /// `0..=100`, the chain length to `0..=1000` (the spec's ranges);
+    /// `minY`/`maxY` are `define`d upstream, so they are unclamped.
+    pub fn parse(text: &str) -> Self {
+        let mut config = Self::DEFAULT;
+        let mut section = "";
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(inner) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                section = inner.trim();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            match (section, key) {
+                ("", "disableVanillaMineshafts") => {
+                    if let Some(parsed) = parse_bool(value) {
+                        config.disable_vanilla_mineshafts = parsed;
+                    }
+                }
+                ("", "minY") => {
+                    if let Some(parsed) = parse_int(value) {
+                        config.min_y = parsed;
+                    }
+                }
+                ("", "maxY") => {
+                    if let Some(parsed) = parse_int(value) {
+                        config.max_y = parsed;
+                    }
+                }
+                ("ores", "enabled") => {
+                    if let Some(parsed) = parse_bool(value) {
+                        config.ores_enabled = parsed;
+                    }
+                }
+                ("ores", name) => {
+                    if let Some(index) = [
+                        "cobble", "coal", "iron", "redstone", "gold", "lapis", "emerald", "diamond",
+                    ]
+                    .iter()
+                    .position(|&candidate| candidate == name)
+                        && let Some(parsed) = parse_int(value)
+                    {
+                        config.ore_weights[index] = parsed.clamp(0, 100);
+                    }
+                }
+                ("spawnRates", "lanternSpawnRate") => {
+                    config.lantern_spawn_rate = parse_rate(value, config.lantern_spawn_rate);
+                }
+                ("spawnRates", "torchSpawnRate") => {
+                    config.torch_spawn_rate = parse_rate(value, config.torch_spawn_rate);
+                }
+                ("spawnRates", "workstationSpawnRate") => {
+                    config.workstation_spawn_rate =
+                        parse_rate(value, config.workstation_spawn_rate);
+                }
+                ("spawnRates", "workstationDungeonSpawnRate") => {
+                    config.workstation_dungeon_spawn_rate =
+                        parse_rate(value, config.workstation_dungeon_spawn_rate);
+                }
+                ("spawnRates", "smallShaftSpawnRate") => {
+                    config.small_shaft_spawn_rate =
+                        parse_rate(value, config.small_shaft_spawn_rate);
+                }
+                ("spawnRates", "cobwebSpawnRate") => {
+                    config.cobweb_spawn_rate = parse_rate(value, config.cobweb_spawn_rate);
+                }
+                ("spawnRates", "smallShaftChestMinecartSpawnRate") => {
+                    config.small_shaft_chest_minecart_spawn_rate =
+                        parse_rate(value, config.small_shaft_chest_minecart_spawn_rate);
+                }
+                ("spawnRates", "smallShaftTntMinecartSpawnRate") => {
+                    config.small_shaft_tnt_minecart_spawn_rate =
+                        parse_rate(value, config.small_shaft_tnt_minecart_spawn_rate);
+                }
+                ("spawnRates", "mainShaftChestMinecartSpawnRate") => {
+                    config.main_shaft_chest_minecart_spawn_rate =
+                        parse_rate(value, config.main_shaft_chest_minecart_spawn_rate);
+                }
+                ("spawnRates", "mainShaftTntMinecartSpawnRate") => {
+                    config.main_shaft_tnt_minecart_spawn_rate =
+                        parse_rate(value, config.main_shaft_tnt_minecart_spawn_rate);
+                }
+                ("spawnRates", "zombieVillagerRoomSpawnRate") => {
+                    if let Some(parsed) = parse_int(value) {
+                        config.zombie_villager_room_spawn_rate = parsed.clamp(0, 100);
+                    }
+                }
+                ("spawnRates", "smallShaftPieceChainLength") => {
+                    if let Some(parsed) = parse_int(value) {
+                        config.small_shaft_piece_chain_length = parsed.clamp(0, 1000);
+                    }
+                }
+                _ => {}
+            }
+        }
+        config
+    }
+
+    /// The config file's text: every key at `config`'s values, parseable
+    /// back by [`Config::parse`] to exactly `config`.
+    pub fn format(&self) -> String {
+        let weights = self.ore_weights;
+        format!(
+            "# YUNG's Better Mineshafts settings.\n\
+             disableVanillaMineshafts = {}\n\
+             minY = {}\n\
+             maxY = {}\n\
+             [ores]\n\
+             enabled = {}\n\
+             cobble = {}\n\
+             coal = {}\n\
+             iron = {}\n\
+             redstone = {}\n\
+             gold = {}\n\
+             lapis = {}\n\
+             emerald = {}\n\
+             diamond = {}\n\
+             [spawnRates]\n\
+             lanternSpawnRate = {}\n\
+             torchSpawnRate = {}\n\
+             workstationSpawnRate = {}\n\
+             workstationDungeonSpawnRate = {}\n\
+             smallShaftSpawnRate = {}\n\
+             cobwebSpawnRate = {}\n\
+             smallShaftChestMinecartSpawnRate = {}\n\
+             smallShaftTntMinecartSpawnRate = {}\n\
+             mainShaftChestMinecartSpawnRate = {}\n\
+             mainShaftTntMinecartSpawnRate = {}\n\
+             zombieVillagerRoomSpawnRate = {}\n\
+             smallShaftPieceChainLength = {}\n",
+            self.disable_vanilla_mineshafts,
+            self.min_y,
+            self.max_y,
+            self.ores_enabled,
+            weights[0],
+            weights[1],
+            weights[2],
+            weights[3],
+            weights[4],
+            weights[5],
+            weights[6],
+            weights[7],
+            self.lantern_spawn_rate,
+            self.torch_spawn_rate,
+            self.workstation_spawn_rate,
+            self.workstation_dungeon_spawn_rate,
+            self.small_shaft_spawn_rate,
+            self.cobweb_spawn_rate,
+            self.small_shaft_chest_minecart_spawn_rate,
+            self.small_shaft_tnt_minecart_spawn_rate,
+            self.main_shaft_chest_minecart_spawn_rate,
+            self.main_shaft_tnt_minecart_spawn_rate,
+            self.zombie_villager_room_spawn_rate,
+            self.small_shaft_piece_chain_length,
+        )
+    }
+
+    /// One readout fragment naming the values in force, so `/bettermineshafts
+    /// last` can be parsed against the file that was loaded.
+    pub fn readout(&self) -> String {
+        format!(
+            "config minY={} maxY={} oresEnabled={} smallShaftSpawnRate={} workstationSpawnRate={} workstationDungeonSpawnRate={} lanternSpawnRate={} torchSpawnRate={} cobwebSpawnRate={} zombieVillagerRoomSpawnRate={} smallShaftPieceChainLength={} disableVanillaMineshafts={}",
+            self.min_y,
+            self.max_y,
+            self.ores_enabled,
+            self.small_shaft_spawn_rate,
+            self.workstation_spawn_rate,
+            self.workstation_dungeon_spawn_rate,
+            self.lantern_spawn_rate,
+            self.torch_spawn_rate,
+            self.cobweb_spawn_rate,
+            self.zombie_villager_room_spawn_rate,
+            self.small_shaft_piece_chain_length,
+            self.disable_vanilla_mineshafts,
+        )
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().trim_matches('"') {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_int(value: &str) -> Option<i32> {
+    value.trim().parse::<i32>().ok()
+}
+
+fn parse_rate(value: &str, fallback: f32) -> f32 {
+    match value.trim().parse::<f32>() {
+        Ok(parsed) if parsed.is_finite() => parsed.clamp(0.0, 1.0),
+        _ => fallback,
+    }
+}
+
 /// `BigTunnel.SECONDARY_AXIS_LEN`, `Y_AXIS_LEN`, `MAIN_AXIS_LEN` (secondary × height × length).
 pub const CORRIDOR_DIMS: [i32; 3] = [9, 8, 24];
 /// `SmallTunnel`'s bounds.
@@ -581,28 +846,36 @@ impl OreType {
     }
 
     /// The cumulative `nextInt(100)` threshold at or above which this type is
-    /// possible (`OreDeposit.java:26-33`: each threshold is the config weight
-    /// plus the previous type's threshold).
+    /// possible at the jar defaults (`OreDeposit.java:26-33`: each threshold
+    /// is the config weight plus the previous type's threshold).
     pub fn threshold(self) -> i32 {
-        match self {
-            Self::Cobble => 50,
-            Self::Coal => 70,
-            Self::Iron => 79,
-            Self::Redstone => 86,
-            Self::Gold => 93,
-            Self::Lapis => 96,
-            Self::Emerald => 99,
-            Self::Diamond => 100,
+        Self::thresholds(&Config::DEFAULT.ore_weights)[self.value() as usize]
+    }
+
+    /// The cumulative thresholds a weight table stacks to, in enum order.
+    pub fn thresholds(weights: &[i32; 8]) -> [i32; 8] {
+        let mut stacked = [0; 8];
+        let mut total = 0;
+        for (index, weight) in weights.iter().enumerate() {
+            total += *weight;
+            stacked[index] = total;
         }
+        stacked
     }
 
     /// The ore a `nextInt(100)` roll selects: the first type whose cumulative
     /// threshold is above the roll, else the cobble default.
     pub fn from_roll(roll: i32) -> Self {
+        Self::from_roll_with(roll, &Config::DEFAULT.ore_weights)
+    }
+
+    /// [`OreType::from_roll`] under a configured weight table.
+    pub fn from_roll_with(roll: i32, weights: &[i32; 8]) -> Self {
+        let stacked = Self::thresholds(weights);
         Self::ALL
             .iter()
             .copied()
-            .find(|ore| roll < ore.threshold())
+            .find(|ore| roll < stacked[ore.value() as usize])
             .unwrap_or(Self::Cobble)
     }
 }
@@ -748,13 +1021,17 @@ pub enum Refusal {
 }
 
 /// A start's pieces for one chunk.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Assembly {
     pub start: [i32; 3],
     pub pieces: Vec<PieceSpec>,
     /// True when the budget stopped the chain before it was finished.
     pub truncated: bool,
     pub refusal: Option<Refusal>,
+    /// The settings this start was generated with (the request's config),
+    /// snapshotted so the readout names the values in force at generation
+    /// time even if the file is edited afterwards.
+    pub config: Config,
 }
 
 impl Assembly {
@@ -764,6 +1041,7 @@ impl Assembly {
             pieces: Vec::new(),
             truncated: false,
             refusal: Some(refusal),
+            config: Config::DEFAULT,
         }
     }
 
@@ -784,7 +1062,7 @@ impl Assembly {
     pub fn minecart_count(&self) -> usize {
         self.pieces
             .iter()
-            .map(|piece| minecart_cells_for_piece(piece).len())
+            .map(|piece| minecart_cells_for_piece_with(piece, &self.config).len())
             .sum()
     }
 
@@ -794,7 +1072,7 @@ impl Assembly {
     pub fn torch_count(&self) -> usize {
         self.pieces
             .iter()
-            .map(|piece| branch_torch_cells_for_piece(piece).len())
+            .map(|piece| branch_torch_cells_for_piece_with(piece, &self.config).len())
             .sum()
     }
 
@@ -847,6 +1125,9 @@ pub struct LayoutRequest {
     pub budget: usize,
     /// The config's `legVariant`: which interior line a corridor's legs stand on.
     pub leg_variant: LegVariant,
+    /// The mod settings in force (`ConfigModule`): every rate, the ore
+    /// weights and the chain length this layout rolls against.
+    pub config: Config,
 }
 
 impl LayoutRequest {
@@ -861,6 +1142,7 @@ impl LayoutRequest {
             world_max_y: 320,
             budget: MAX_PIECES,
             leg_variant: LegVariant::Edge,
+            config: Config::DEFAULT,
         }
     }
 }
@@ -1060,7 +1342,10 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         pieces: Vec::new(),
         truncated: false,
         refusal: None,
+        config: request.config,
     };
+    let chain_length = request.config.small_shaft_piece_chain_length;
+    let max_segments = chain_length.max(0) as usize;
     if request.budget < 2 {
         return Assembly::refused(Refusal::Budget {
             needed: 2,
@@ -1202,7 +1487,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
         ] {
             let mut centre = first_centre;
             while centre < first_centre + SMALL_SHAFT_SWEEP_POSITIONS {
-                if random.next_f32() >= SMALL_SHAFT_SPAWN_RATE {
+                if random.next_f32() >= request.config.small_shaft_spawn_rate {
                     centre += 1;
                     continue;
                 }
@@ -1220,10 +1505,22 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                 let mut run_segments = 0_usize;
                 let mut reserved = 0_usize;
                 while let Some(segment) = pending.pop_front() {
+                    // The run's total is the configured chain length: an
+                    // end-of-chain segment (`chain > length - 2`, upstream's
+                    // guard at `BetterMineshaftGenerator.java:35`) still
+                    // places its end piece even at a degenerate length of 0,
+                    // where every first segment is already past the end.
+                    let at_end = (segment.chain as i32) > chain_length - 2;
+                    // The degenerate length-0 run: its bound is already spent
+                    // before its first segment, which is nevertheless the
+                    // end piece upstream returns for it.
+                    let degenerate_end =
+                        at_end && max_segments == 0 && run_segments + reserved == 0;
                     if segment.reserved {
                         reserved -= 1;
-                    } else if run_segments + reserved >= MAX_BRANCH_SEGMENTS
-                        || segment.chain >= MAX_BRANCH_SEGMENTS
+                    } else if !degenerate_end
+                        && (run_segments + reserved >= max_segments
+                            || segment.chain >= max_segments)
                     {
                         // A plain successor with no slot left in the run's total
                         // (the reserved continuations keep theirs) spawns nothing.
@@ -1254,26 +1551,32 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                     // Reserved accounting is unchanged: a plain successor still
                     // needs its slot in the 9-total (checked above), and a
                     // reserved continuation keeps the slot it was promised.
-                    let end_of_chain = chain > (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize;
-                    let zombie_room = end_of_chain && roll < ZOMBIE_VILLAGER_ROOM_ROLL_MAX;
-                    let ore_deposit = end_of_chain && !zombie_room;
+                    let end_of_chain = (chain as i32) > chain_length - 2;
+                    let zombie_room =
+                        end_of_chain && roll < request.config.zombie_villager_room_spawn_rate;
+                    // Ores disabled: upstream's end segment returns null
+                    // (`BetterMineshaftGenerator.java:50`), placing nothing.
+                    let ore_deposit = end_of_chain && !zombie_room && request.config.ores_enabled;
+                    if end_of_chain && !zombie_room && !request.config.ores_enabled {
+                        continue;
+                    }
                     let intersection = roll >= INTERSECTION4_ROLL_MIN
                         && chain > 2
-                        && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
-                        && run_segments + reserved + 4 <= MAX_BRANCH_SEGMENTS;
+                        && (chain as i32) < chain_length - 2
+                        && run_segments + reserved + 4 <= max_segments;
                     let stairs = !intersection && !end_of_chain && roll >= STAIRS_ROLL_MIN;
                     let turn = !intersection
                         && !stairs
                         && roll >= TURN_ROLL_MIN
                         && chain > 2
-                        && chain + 1 < MAX_BRANCH_SEGMENTS;
+                        && chain + 1 < max_segments;
                     let intersection5 = !intersection
                         && !stairs
                         && !turn
                         && roll >= INTERSECTION5_ROLL_MIN
                         && chain > 2
-                        && chain < (SMALL_SHAFT_PIECE_CHAIN_LENGTH - 2) as usize
-                        && run_segments + reserved + 5 <= MAX_BRANCH_SEGMENTS;
+                        && (chain as i32) < chain_length - 2
+                        && run_segments + reserved + 5 <= max_segments;
                     let turn_direction = if turn {
                         Some(if random.next_bool() {
                             TurnDirection::Left
@@ -1352,8 +1655,10 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
                         // `OreDeposit.addChildren` (`:94-110`): after the piece is
                         // placed, one `nextInt(100)` roll selects the ore type by
                         // the cumulative thresholds, defaulting to cobble.
-                        assembly.pieces[piece_index].ore =
-                            Some(OreType::from_roll(random.next_i32(100)));
+                        assembly.pieces[piece_index].ore = Some(OreType::from_roll_with(
+                            random.next_i32(100),
+                            &request.config.ore_weights,
+                        ));
                     }
                     if zombie_room || ore_deposit {
                         // End of chain: an end piece spawns no successor
@@ -1415,7 +1720,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
 
         // The workstation room hangs off the other side wall, three blocks in from the segment's
         // near face (`buildSideRooms*`: `n + 9` of a 24-long piece).
-        if random.next_f32() < WORKSTATION_SPAWN_RATE {
+        if random.next_f32() < request.config.workstation_spawn_rate {
             let side = if random.next_i32(2) == 0 {
                 left_of(request.facing)
             } else {
@@ -1446,7 +1751,7 @@ pub fn assemble<R: Roll>(random: &mut R, request: &LayoutRequest) -> Assembly {
             // only the placed dungeon sets `hasDownstairs` (`:96-98`), so a
             // colliding or unfunded dungeon leaves the room leg-only.
             if let Some(room_index) = room_index
-                && random.next_f32() < WORKSTATION_DUNGEON_SPAWN_RATE
+                && random.next_f32() < request.config.workstation_dungeon_spawn_rate
             {
                 let dungeon = PieceSpec {
                     kind: PieceKind::SideRoomDungeon,
@@ -1816,14 +2121,22 @@ pub fn minecart_cells(
 /// other kind — entrance, stairs, turn, intersections, rooms, end pieces,
 /// surface tunnel — carries none.
 pub fn minecart_cells_for_piece(piece: &PieceSpec) -> Vec<(i32, MinecartKind)> {
+    minecart_cells_for_piece_with(piece, &Config::DEFAULT)
+}
+
+/// [`minecart_cells_for_piece`] under the settings in force.
+pub fn minecart_cells_for_piece_with(
+    piece: &PieceSpec,
+    config: &Config,
+) -> Vec<(i32, MinecartKind)> {
     let (chest, tnt) = match piece.kind {
         PieceKind::Corridor => (
-            MAIN_SHAFT_CHEST_MINECART_SPAWN_RATE,
-            MAIN_SHAFT_TNT_MINECART_SPAWN_RATE,
+            config.main_shaft_chest_minecart_spawn_rate,
+            config.main_shaft_tnt_minecart_spawn_rate,
         ),
         PieceKind::Branch => (
-            SMALL_SHAFT_CHEST_MINECART_SPAWN_RATE,
-            SMALL_SHAFT_TNT_MINECART_SPAWN_RATE,
+            config.small_shaft_chest_minecart_spawn_rate,
+            config.small_shaft_tnt_minecart_spawn_rate,
         ),
         _ => return Vec::new(),
     };
@@ -1844,6 +2157,14 @@ pub fn minecart_cells_for_piece(piece: &PieceSpec) -> Vec<(i32, MinecartKind)> {
 /// stream does not replay the support stream, and precomputed like the supports so the
 /// readout's count and every chunk pass agree. Only `Branch` pieces carry torches.
 pub fn branch_torch_cells_for_piece(piece: &PieceSpec) -> Vec<([i32; 3], Facing)> {
+    branch_torch_cells_for_piece_with(piece, &Config::DEFAULT)
+}
+
+/// [`branch_torch_cells_for_piece`] under the settings in force.
+pub fn branch_torch_cells_for_piece_with(
+    piece: &PieceSpec,
+    config: &Config,
+) -> Vec<([i32; 3], Facing)> {
     if piece.kind != PieceKind::Branch {
         return Vec::new();
     }
@@ -1861,9 +2182,9 @@ pub fn branch_torch_cells_for_piece(piece: &PieceSpec) -> Vec<([i32; 3], Facing)
             continue;
         }
         let roll = random.next_f32();
-        if roll < TORCH_SPAWN_RATE / 2.0 {
+        if roll < config.torch_spawn_rate / 2.0 {
             torches.push(([1, 2, z], toward_centre_low));
-        } else if roll < TORCH_SPAWN_RATE {
+        } else if roll < config.torch_spawn_rate {
             torches.push(([width - 2, 2, z], toward_centre_low.opposite()));
         }
     }
@@ -2203,6 +2524,18 @@ mod tests {
         assemble(&mut random, &request)
     }
 
+    fn assemble_with_config(seed: i64, config: Config) -> Assembly {
+        let mut random = VanillaRandom::new(0);
+        random.set_large_feature_seed(seed, 0, 0);
+        let facing = random.facing();
+        let request = LayoutRequest {
+            facing,
+            config,
+            ..request(facing)
+        };
+        assemble(&mut random, &request)
+    }
+
     fn request(facing: Facing) -> LayoutRequest {
         LayoutRequest {
             chunk: [0, 0],
@@ -2214,6 +2547,7 @@ mod tests {
             world_max_y: 320,
             budget: MAX_PIECES,
             leg_variant: LegVariant::Edge,
+            config: Config::DEFAULT,
         }
     }
 
@@ -2640,6 +2974,322 @@ mod tests {
         // Upstream places chest and TNT carts only: no furnace or plain cart.
         assert_eq!(MinecartKind::Chest.name(), "chest");
         assert_eq!(MinecartKind::Tnt.name(), "tnt");
+    }
+
+    #[test]
+    fn the_config_parses_every_key_clamps_to_the_upstream_ranges_and_round_trips() {
+        // Every `ConfigModule` key (`ConfigModule.java:4-36`) at a non-default
+        // value, several of them outside the `defineInRange` ranges of the NeoForge
+        // spec (`ConfigSpawnRatesNeoForge.java`, `ConfigOresNeoForge.java`).
+        let text = "\
+# YUNG's Better Mineshafts settings.
+disableVanillaMineshafts = false
+minY = -40
+maxY = 12
+[ores]
+enabled = false
+cobble = 140
+coal = 20
+iron = -3
+redstone = 7
+gold = 7
+lapis = 3
+emerald = 3
+diamond = 1
+[spawnRates]
+lanternSpawnRate = 1.5
+torchSpawnRate = -0.25
+workstationSpawnRate = 0.5
+workstationDungeonSpawnRate = 0.75
+smallShaftSpawnRate = 0
+cobwebSpawnRate = 0.3
+smallShaftChestMinecartSpawnRate = 0.01
+smallShaftTntMinecartSpawnRate = 0.02
+mainShaftChestMinecartSpawnRate = 0.03
+mainShaftTntMinecartSpawnRate = 0.04
+zombieVillagerRoomSpawnRate = 250
+smallShaftPieceChainLength = 5000
+";
+        let parsed = Config::parse(text);
+        assert!(!parsed.disable_vanilla_mineshafts);
+        assert_eq!(parsed.min_y, -40);
+        assert_eq!(parsed.max_y, 12);
+        assert!(!parsed.ores_enabled);
+        // Ore weights clamp 0..=100 (`ConfigOresNeoForge`).
+        assert_eq!(parsed.ore_weights, [100, 20, 0, 7, 7, 3, 3, 1]);
+        // Spawn rates clamp 0..=1 (NeoForge `defineInRange`).
+        assert_eq!(parsed.lantern_spawn_rate, 1.0);
+        assert_eq!(parsed.torch_spawn_rate, 0.0);
+        assert_eq!(parsed.workstation_spawn_rate, 0.5);
+        assert_eq!(parsed.workstation_dungeon_spawn_rate, 0.75);
+        assert_eq!(parsed.small_shaft_spawn_rate, 0.0);
+        assert_eq!(parsed.cobweb_spawn_rate, 0.3);
+        assert_eq!(parsed.small_shaft_chest_minecart_spawn_rate, 0.01);
+        assert_eq!(parsed.small_shaft_tnt_minecart_spawn_rate, 0.02);
+        assert_eq!(parsed.main_shaft_chest_minecart_spawn_rate, 0.03);
+        assert_eq!(parsed.main_shaft_tnt_minecart_spawn_rate, 0.04);
+        // Percent/int ranges: zombie 0..=100, chain length 0..=1000.
+        assert_eq!(parsed.zombie_villager_room_spawn_rate, 100);
+        assert_eq!(parsed.small_shaft_piece_chain_length, 1000);
+        // Missing and malformed values keep the jar defaults; the written
+        // default text parses back to exactly the defaults.
+        assert_eq!(Config::parse(""), Config::DEFAULT);
+        assert_eq!(
+            Config::parse("smallShaftSpawnRate = soon\n"),
+            Config::DEFAULT
+        );
+        assert_eq!(
+            Config::parse(&Config::format(&Config::DEFAULT)),
+            Config::DEFAULT
+        );
+        assert_eq!(
+            Config::DEFAULT.small_shaft_spawn_rate,
+            SMALL_SHAFT_SPAWN_RATE
+        );
+        assert_eq!(Config::DEFAULT.ore_weights, [50, 20, 9, 7, 7, 3, 3, 1]);
+    }
+
+    #[test]
+    fn a_zero_small_shaft_rate_grows_no_branch_heads_and_one_heads_every_sweep() {
+        let zero = Config {
+            small_shaft_spawn_rate: 0.0,
+            ..Config::DEFAULT
+        };
+        for seed in 0..50 {
+            let assembly = assemble_with_config(seed, zero);
+            assert!(assembly.count(PieceKind::Corridor) >= 1, "seed {seed}");
+            for kind in [
+                PieceKind::Branch,
+                PieceKind::Stairs,
+                PieceKind::Turn,
+                PieceKind::Intersection4,
+                PieceKind::Intersection5,
+                PieceKind::OreDeposit,
+                PieceKind::ZombieVillagerRoom,
+            ] {
+                assert_eq!(assembly.count(kind), 0, "seed {seed} grew a {kind:?}");
+            }
+        }
+        let one = Config {
+            small_shaft_spawn_rate: 1.0,
+            ..Config::DEFAULT
+        };
+        for seed in 0..20 {
+            let assembly = assemble_with_config(seed, one);
+            // The first enumerated position of each side of each segment always
+            // hits at rate 1, so every segment carries at least two run heads —
+            // pieces the one-roll model could never pair on opposite walls.
+            let heads: Vec<&PieceSpec> = assembly
+                .pieces
+                .iter()
+                .filter(|piece| run_head_corridor(piece, &assembly).is_some())
+                .collect();
+            assert!(
+                heads.len() >= 2 * assembly.count(PieceKind::Corridor),
+                "seed {seed}: {} run heads for {} corridor segments",
+                heads.len(),
+                assembly.count(PieceKind::Corridor)
+            );
+            for corridor in assembly
+                .pieces
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.kind == PieceKind::Corridor)
+            {
+                let sides: Vec<Facing> = heads
+                    .iter()
+                    .filter(|head| run_head_corridor(head, &assembly) == Some(corridor.0))
+                    .map(|head| head.facing)
+                    .collect();
+                assert!(
+                    sides.contains(&left_of(corridor.1.facing))
+                        && sides.contains(&right_of(corridor.1.facing)),
+                    "seed {seed}: segment {} lacks a head on a side: {sides:?}",
+                    corridor.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_config_rates_gate_the_room_the_dungeon_the_end_pieces_and_the_writer_counts() {
+        // Workstation rate 0: no rooms anywhere in the sweep.
+        let no_rooms = Config {
+            workstation_spawn_rate: 0.0,
+            ..Config::DEFAULT
+        };
+        for seed in 0..100 {
+            assert_eq!(
+                assemble_with_config(seed, no_rooms).count(PieceKind::Room),
+                0,
+                "seed {seed}"
+            );
+        }
+        // Dungeon rate 0: rooms still spawn (the leg is not vacuous) but none
+        // carries a dungeon below it.
+        let no_dungeons = Config {
+            workstation_dungeon_spawn_rate: 0.0,
+            ..Config::DEFAULT
+        };
+        let mut rooms = 0;
+        for seed in 0..200 {
+            let assembly = assemble_with_config(seed, no_dungeons);
+            rooms += assembly.count(PieceKind::Room);
+            assert_eq!(assembly.count(PieceKind::SideRoomDungeon), 0, "seed {seed}");
+        }
+        assert!(rooms >= 1, "the sweep placed no room at all");
+        // Zombie rate 100: every end piece is a zombie room; rate 0: none is.
+        let all_zombie = Config {
+            zombie_villager_room_spawn_rate: 100,
+            ..Config::DEFAULT
+        };
+        let mut zombies = 0;
+        for seed in 0..200 {
+            let assembly = assemble_with_config(seed, all_zombie);
+            zombies += assembly.count(PieceKind::ZombieVillagerRoom);
+            assert_eq!(assembly.count(PieceKind::OreDeposit), 0, "seed {seed}");
+        }
+        assert!(zombies >= 1, "no seed ended a run in a zombie room");
+        let no_zombie = Config {
+            zombie_villager_room_spawn_rate: 0,
+            ..Config::DEFAULT
+        };
+        let mut ores = 0;
+        for seed in 0..200 {
+            let assembly = assemble_with_config(seed, no_zombie);
+            ores += assembly.count(PieceKind::OreDeposit);
+            assert_eq!(
+                assembly.count(PieceKind::ZombieVillagerRoom),
+                0,
+                "seed {seed}"
+            );
+        }
+        assert!(ores >= 1, "no seed ended a run in an ore deposit");
+        // Ore deposits disabled: an end segment that is not a zombie room
+        // places nothing (upstream returns null), so no ore deposit exists.
+        let no_ores = Config {
+            ores_enabled: false,
+            ..Config::DEFAULT
+        };
+        for seed in 0..200 {
+            assert_eq!(
+                assemble_with_config(seed, no_ores).count(PieceKind::OreDeposit),
+                0,
+                "seed {seed}"
+            );
+        }
+        // Ore weights drive the type roll: all-cobble and all-diamond tables.
+        let all_cobble = Config {
+            ore_weights: [100, 0, 0, 0, 0, 0, 0, 0],
+            zombie_villager_room_spawn_rate: 0,
+            ..Config::DEFAULT
+        };
+        let all_diamond = Config {
+            ore_weights: [0, 0, 0, 0, 0, 0, 0, 100],
+            zombie_villager_room_spawn_rate: 0,
+            ..Config::DEFAULT
+        };
+        let (mut cobble, mut diamond) = (0, 0);
+        for seed in 0..200 {
+            for piece in assemble_with_config(seed, all_cobble).pieces {
+                if piece.kind == PieceKind::OreDeposit {
+                    assert_eq!(piece.ore, Some(OreType::Cobble), "seed {seed}");
+                    cobble += 1;
+                }
+            }
+            for piece in assemble_with_config(seed, all_diamond).pieces {
+                if piece.kind == PieceKind::OreDeposit {
+                    assert_eq!(piece.ore, Some(OreType::Diamond), "seed {seed}");
+                    diamond += 1;
+                }
+            }
+        }
+        assert!(
+            cobble >= 1 && diamond >= 1,
+            "cobble {cobble}, diamond {diamond}"
+        );
+        // Writer-side rates: zero cart/torch rates count zero in the readout —
+        // the same precomputed rules the writers emit from.
+        let no_carts = Config {
+            main_shaft_chest_minecart_spawn_rate: 0.0,
+            main_shaft_tnt_minecart_spawn_rate: 0.0,
+            small_shaft_chest_minecart_spawn_rate: 0.0,
+            small_shaft_tnt_minecart_spawn_rate: 0.0,
+            torch_spawn_rate: 0.0,
+            ..Config::DEFAULT
+        };
+        for seed in 0..100 {
+            let assembly = assemble_with_config(seed, no_carts);
+            assert_eq!(assembly.minecart_count(), 0, "seed {seed}");
+            assert_eq!(assembly.torch_count(), 0, "seed {seed}");
+        }
+        // The default config reproduces the unconfigured assembly byte-for-byte
+        // (the pinned summaries elsewhere pin the numbers; this pins that the
+        // threaded default is the old hard-coded path).
+        for seed in [0, 75, 135, 320, 1274] {
+            assert_eq!(
+                assemble_with_config(seed, Config::DEFAULT).summary(),
+                assemble_with(seed).summary(),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_chain_length_config_bounds_every_run_and_zero_ends_every_run_at_once() {
+        let short = Config {
+            small_shaft_piece_chain_length: 2,
+            ..Config::DEFAULT
+        };
+        let mut end_pieces = 0;
+        for seed in 0..200 {
+            let assembly = assemble_with_config(seed, short);
+            // Group run pieces by head (the slice-17 scoping, as in the
+            // end-piece sweep): no run exceeds the configured total of 2.
+            let mut run_total = 0;
+            for piece in &assembly.pieces {
+                if is_run_piece(piece) {
+                    if run_head_corridor(piece, &assembly).is_some() {
+                        run_total = 1;
+                    } else {
+                        run_total += 1;
+                    }
+                    assert!(
+                        run_total <= 2,
+                        "seed {seed}: run exceeds the configured chain length 2: {}",
+                        assembly.summary()
+                    );
+                } else {
+                    run_total = 0;
+                }
+            }
+            end_pieces += assembly.count(PieceKind::OreDeposit)
+                + assembly.count(PieceKind::ZombieVillagerRoom);
+        }
+        assert!(
+            end_pieces >= 1,
+            "no seed ended a 2-segment run in an end piece"
+        );
+        let zero_chain = Config {
+            small_shaft_piece_chain_length: 0,
+            zombie_villager_room_spawn_rate: 0,
+            ..Config::DEFAULT
+        };
+        let mut deposits = 0;
+        for seed in 0..100 {
+            let assembly = assemble_with_config(seed, zero_chain);
+            for kind in [
+                PieceKind::Branch,
+                PieceKind::Stairs,
+                PieceKind::Turn,
+                PieceKind::Intersection4,
+                PieceKind::Intersection5,
+            ] {
+                assert_eq!(assembly.count(kind), 0, "seed {seed} grew a {kind:?}");
+            }
+            deposits += assembly.count(PieceKind::OreDeposit);
+        }
+        assert!(deposits >= 1, "no seed placed an immediate end piece");
     }
 
     #[test]

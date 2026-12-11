@@ -3013,3 +3013,264 @@ leg red-capable.
 After that: the below-floor corridor-leg braces; the biome decorations stay
 `blocked(no-biome-or-feature-placement)` and vanilla suppression stays
 `blocked(no-disable-vanilla-structure-hook)`.
+
+## Slice 18 — the config file: `ConfigModule` through `LayoutRequest` (0.2.15), 2026-12-11
+
+**Taken from slice 17's `## Next slice` above** (quoted there): *"**The config
+file** — thread `ConfigModule`'s defaults/rates through `LayoutRequest`
+(gated first on the pin's config-read surface; `blocked(<symbol>)` if
+none). Assertions: unit sweep at rate 0/1 (zero heads / head at every
+position, defaults byte-identical summaries); in game parse the configured
+effect from `/bettermineshafts last` + one branch cell readback;
+`SELFTEST=15`."* Version **0.2.14 → 0.2.15** at the unchanged pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins `e59da909…`),
+`content`/`deep`, LGPL-3.0-only rank 1. No publishing (the orchestrator
+appends green slices to the open request for this id). The red tests for
+this slice were already in `src/runtime.rs` when this session took over
+(the previous agent died after writing them); they were re-verified red
+before any implementation (below) and implemented against unchanged.
+
+### Gate — the pin's config-read surface at generation time (measured first)
+
+- **`ConfigKind::Server` loads per world, before generation.**
+  `ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/game.rs:227-238`:
+  Server is "the server, before `server_about_to_start`, for each world it
+  opens: the world's `serverconfig/<file>` when there is one, else
+  `config/<file>`". `Config::new` (`:263-270`) names the default file
+  `<mod id>-server.toml`; `Config.file(...)` (`:272-275`) overrides it.
+- **Hooks.** `register_configs` (`hooks/mod_configs.rs:19`, collect: push a
+  `Config` with the text written to `config/` when missing), `config_loading`
+  (`:33`; a Server one fires "before `server_about_to_start`", `:23-24`),
+  `config_reloading` (`:45`; the game polls mtimes once a second, `:35-38`),
+  `config_unloading` (`:56`, Server only).
+- **Generation has no Host.** `StructureType::find_generation_point` receives
+  only a `GenerationContext`, so the parsed settings must live where the
+  registered type can read them: a `Mutex<Config>` static in `support`
+  (the betterdungeons pattern, `ports/betterdungeons/src/support.rs:66`,
+  read in its `generate` at `:537` — a pointer, re-measured here rather
+  than assumed). **Gate passed** — no `blocked(<symbol>)` was needed.
+- **Measured in game (leg S below):** on first launch the game wrote
+  `<gameDir>/config/bettermineshafts-server.toml` with our default text
+  (the `config/` fallback; no world `serverconfig/` copy existed).
+  Rewriting `smallShaftSpawnRate = 1` there and relaunching the same world
+  made `/bettermineshafts status` print `smallShaftSpawnRate=1` and the
+  placed start's snapshot carry the same value with branch pieces grown
+  under it (68 pieces, branch 41 at chunk 61,61, against the default run's
+  49/34 at the same chunk). The `serverconfig/` precedence itself was not
+  exercised; the fallback path was.
+
+### The full `ConfigModule` inventory (23 keys, every default)
+
+Upstream defaults from `ConfigModule.java:4-36` (shallow clone
+`YUNG-GANG/YUNGs-Better-Mineshafts@1.21.1`, re-read this slice), ranges from
+`BMConfigNeoForge.java` / `ConfigOresNeoForge.java` /
+`ConfigSpawnRatesNeoForge.java` (`defineInRange` bounds; `minY`/`maxY` and
+`disableVanillaMineshafts` are plain `define`s). Runtime consumer in this
+port per key:
+
+| Key (file spelling) | Default | Range | Consumer in the port |
+|---|---|---|---|
+| `disableVanillaMineshafts` | `true` | bool | **none — recorded-not-threaded**: parsed, stored and named in the readout, but the pin has no vanilla-structure-disable hook (`blocked(no-disable-vanilla-structure-hook)`, unchanged) |
+| `minY` | `-55` | unclamped | `support::find_generation_point` floor draw |
+| `maxY` | `30` | unclamped | same |
+| `[ores] enabled` | `true` | bool | `assemble` end-of-chain gate (disabled ⇒ the end segment places nothing, upstream's null return) |
+| `[ores] cobble/coal/iron/redstone/gold/lapis/emerald/diamond` | `50/20/9/7/7/3/3/1` | `0..=100` each | `OreType::from_roll_with` cumulative thresholds |
+| `[spawnRates] lanternSpawnRate` | `0.0067` | `0..=1` | `pieces::lanterns` |
+| `[spawnRates] torchSpawnRate` | `0.02` | `0..=1` | `runtime::branch_torch_cells_for_piece_with` |
+| `[spawnRates] workstationSpawnRate` | `0.025` | `0..=1` | `assemble` room roll |
+| `[spawnRates] workstationDungeonSpawnRate` | `0.25` | `0..=1` | `assemble` dungeon roll |
+| `[spawnRates] smallShaftSpawnRate` | `0.07` | `0..=1` | `assemble` per-position branch sweeps |
+| `[spawnRates] cobwebSpawnRate` | `0.15` | `0..=1` | `pieces::cobwebs` |
+| `[spawnRates] smallShaftChestMinecartSpawnRate` | `0.00125` | `0..=1` | `minecart_cells_for_piece_with` (branch) |
+| `[spawnRates] smallShaftTntMinecartSpawnRate` | `0.0025` | `0..=1` | same |
+| `[spawnRates] mainShaftChestMinecartSpawnRate` | `0.01` | `0..=1` | `minecart_cells_for_piece_with` (corridor) |
+| `[spawnRates] mainShaftTntMinecartSpawnRate` | `0.0025` | `0..=1` | same |
+| `[spawnRates] zombieVillagerRoomSpawnRate` | `2` | `0..=100` | `assemble` end-of-chain roll |
+| `[spawnRates] smallShaftPieceChainLength` | `9` | `0..=1000` | `assemble` run bound (`max_segments`, end guard, intersection/turn guards) |
+
+**Deviation (file spelling):** the pin hands the mod the file's text and
+the mod parses it; upstream's NeoForge spec writes spaced display names
+("Lantern Spawn Rate") under pushed categories. The port's file uses the
+`ConfigModule` field names (`lanternSpawnRate` …) under `[ores]` /
+`[spawnRates]` — ours to define, round-tripped by `Config::format` /
+`Config::parse` and in force in leg S. **Deviation (reload):** upstream's
+keys are `worldRestart`; the pin's 1-second reload poll re-parses live, so
+an edited rate applies to the next generation without a restart (a placed
+start keeps its snapshot). **Deviation (inverted Y range):** `maxY < minY`
+generates nothing (`range <= 0` returns `None`) instead of drawing against
+a non-positive bound.
+
+### What it adds
+
+- **`runtime::Config`** — the 23 keys with `DEFAULT` at the jar values,
+  `parse` (tolerant TOML-ish reader: missing/malformed keeps the default,
+  out-of-range clamps to the spec bounds above) and `format` (the default
+  file's text; round-trips exactly). Threaded through
+  `LayoutRequest::config` like `leg_variant` before it; `Assembly`
+  snapshots it, so `/bettermineshafts last` names the values in force at
+  generation time. No new saved fields: a rate changes generation, not
+  saved pieces, and `load_piece` decorates a reloaded piece with the
+  settings then in force.
+- **`assemble` consumes the config:** branch sweep rate, workstation and
+  dungeon rolls, zombie percent, ores-enabled end gate, ore weights
+  (`OreType::from_roll_with`, defaults reproducing the pinned thresholds),
+  and the configured chain length (run total, end guard
+  `chain > length - 2`, intersection/turn/stair guards; the degenerate
+  length 0 still places its first segment as the end piece, as upstream).
+  Writer-side rates thread through `Piece::config` (lanterns, cobwebs) and
+  the `_with` count rules (`minecart_cells_for_piece_with`,
+  `branch_torch_cells_for_piece_with`); the unconfigured functions remain
+  as `Config::DEFAULT` wrappers for their existing callers/tests.
+- **Glue:** `register_configs` pushes
+  `Config::new("bettermineshafts", ConfigKind::Server, default).file("bettermineshafts-server.toml")`;
+  `config_loading`/`config_reloading` parse into the static slot;
+  `config_unloading` restores the defaults. `/bettermineshafts status`
+  gained a `config …` line naming the values in force; the probe line is
+  unchanged (the probe always assembles under `Config::DEFAULT`).
+
+### Port defect found and fixed while gating
+
+**The first chain-length cut let a run place a tenth segment.** The
+end-of-chain exemption I added for the length-0 case (`!at_end` guarding
+the run-total bound) also exempted any queued `chain = 8` segment after
+the run's nine slots were spent, so breadth-first siblings grew a tenth
+piece: four older sweeps failed (`a_seed_sweep_finds_a_corridor_segment_straddled…`
+and the intersection/end-piece sweeps: "run exceeds the 9-segment total",
+seed 0). Fixed by narrowing the exemption to the degenerate case only
+(`max_segments == 0 && run_segments + reserved == 0`); the four sweeps
+pass and the new chain-length test (length 2 and 0) still passes. The red
+half is `config-green1.log` (66 passed, 4 failed), the fix is in the same
+`assemble` bound check.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/config-red.log`, remote runner,
+exit 101): the four tests below against the missing API — 38 errors
+(`cannot find type Config`, `LayoutRequest has no field named config`).
+Green: **70 passed, 0 failed** (`config-green2.log`, and again in the
+ladder). The four new tests:
+
+- `the_config_parses_every_key_clamps_to_the_upstream_ranges_and_round_trips`
+  — every key at a non-default value, several out of range (lantern 1.5→1,
+  torch −0.25→0, cobble 140→100, iron −3→0, zombie 250→100, chain
+  5000→1000); empty/malformed text is the defaults; `format(DEFAULT)`
+  parses back to `DEFAULT`.
+- `a_zero_small_shaft_rate_grows_no_branch_heads_and_one_heads_every_sweep`
+  — rate 0: zero branch-family pieces over 50 seeds; rate 1: every
+  corridor segment carries a run head on **both** sides over 20 seeds.
+- `the_config_rates_gate_the_room_the_dungeon_the_end_pieces_and_the_writer_counts`
+  — workstation 0 ⇒ no rooms; dungeon 0 ⇒ rooms but no dungeons; zombie
+  100 ⇒ every end piece a zombie room, 0 ⇒ none; ores disabled ⇒ no ore
+  deposits; all-cobble/all-diamond weight tables drive every deposit's
+  type; zero cart/torch rates count zero; and the default config
+  reproduces the unconfigured summaries byte-for-byte (seeds 0/75/135/320/1274).
+- `the_chain_length_config_bounds_every_run_and_zero_ends_every_run_at_once`
+  — length 2 bounds every run and still ends runs in end pieces; length 0
+  grows no tunnel pieces and places immediate end pieces.
+
+### Verification (this job, 2026-12-11; `BUILD_LOCAL` unset for every
+compile/test/package/e2e step — remote-forwarded/local as the slot decides —
+except two scoped local steps: `cargo fmt --manifest-path` (the remote
+runner does not pull source edits back) and the `launcher-game.sh build`
+game build (the slice-13–17 local shape))
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **70 passed, 0 failed** (red in `config-red.log`, exit 101 ×38 errors; first green attempt 66/4 in `config-green1.log`, the chain-bound defect above) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **122,317 B**, SHA-256 `5a4e1557f27e7503f3ad9de849c3d135938cf1aae75566fe72c982b1a8b47c57`, **42 entries**, version **0.2.15** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`; remote runner needs `HORIZON_SDK_BASE=…/ports/_shared/sdk/11cd443/channel` inside the command — the runner rewrites it; the first ladder attempt without it failed `fits` with "no SDK release", re-run green) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (122,317 B / `5a4e1557…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 70-test run is in `config-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/config-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–S) | **PASS + `E2E EXIT:0`** (`e2e-config-default.log`): leg S found the game-written `<gameDir>/config/bettermineshafts-server.toml`, rewrote `smallShaftSpawnRate = 1`, relaunched the same world; status named `smallShaftSpawnRate=1`; the placed start at chunk 61,61 read `68 pieces (… branch 41, …)` with the rate-1 config snapshot (default run at the same chunk: 49 pieces, branch 34), and `ctl block 969 9 974 -> minecraft:rail` inside its branch box `[962,8,972]..[969,12,976]` |
+| e2e `SELFTEST=15` | **FAIL + `E2E EXIT:1`** (`e2e-config-selftest15.log`): demanded 100000 branch pieces under the configured rate; the sweep found **47** (last at chunk 66,66) — `FAIL: no placed start under smallShaftSpawnRate=1 grew 100000 branch pieces (found 47)` |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-config-control.log`): id refused, ladder/rail/planks/ice/fence/iron-bars/crafting-table all 0 in the site column |
+| prior legs | A–R green in the same default run (probe readout `59 pieces` byte-identical to 0.2.14 under the default config, ice palette, stair rail, room bricks/decorations, hanging beam, branch run, turn corner, intersections I4/I5, ore/zombie, dungeon, surface tunnel, minecart selector, branch torches, both-sides straddle all re-asserted) |
+
+Leg S verbatim (default run, second capture — see harness note):
+
+```
+== S: the config file — smallShaftSpawnRate = 1 written before relaunch ==
+  game-written config file: /home/adlf/.cache/horizon-e2e/scratch/bettermineshafts-home.VRxvNW/config/bettermineshafts-server.toml
+  its default text (head): # YUNG's Better Mineshafts settings. disableVanillaMineshafts = true minY = -55 maxY = 30 
+  configured: smallShaftSpawnRate = 1
+== launch (… horizon-client, headless offscreen, creative, Overworld, seed 20261105) ==
+bettermineshafts: probe seed 1274 chunk 0,0, floor 0, surface 48 -> 59 pieces (…)
+bettermineshafts: config minY=-55 maxY=30 oresEnabled=true smallShaftSpawnRate=1 workstationSpawnRate=0.025 workstationDungeonSpawnRate=0.25 lanternSpawnRate=0.0067 torchSpawnRate=0.02 cobwebSpawnRate=0.15 zombieVillagerRoomSpawnRate=2 smallShaftPieceChainLength=9 disableVanillaMineshafts=true
+place bettermineshafts:mineshaft_oak 979 -20 979 -> Generated structure "bettermineshafts:mineshaft_oak" at 979, -20, 979
+  bettermineshafts: last start chunk 61,61 at [979, 4, 979] -> 68 pieces (entrance 1, corridor 4, branch 41, stairs 13, turns 4, intersections 1, intersections5 0, room 0, ore deposits 4, zombie rooms 0, dungeons 0, tunnels 0, minecarts 3, torches 6)
+  bettermineshafts: config minY=-55 maxY=30 oresEnabled=true smallShaftSpawnRate=1 …
+ctl block 969 9 974 -> minecraft:rail (inside the configured-rate branch box [962,8,972]..[969,12,976] at chunk 61,61)
+  configured-rate branches: branch=41 (need >= 1), chunk 61,61, SELFTEST=0
+```
+
+**Harness defect fixed while gating:** leg S's first capture placed at a
+fresh site (chunks 80..85) after the relaunch and failed all six retries
+with "That position is not loaded" — fresh chunks around the relaunch
+point had not been received by the client when `place` ran (the forceload
+reply was fine). The leg now places at the proven legs-A–R site after
+`go_to_site` + `resync`, where `/place` regenerates over the saved world;
+no assertion changed. The failing first capture was overwritten by the
+green rerun at the same evidence path, as in slices 9–17.
+
+No screenshot was taken this slice: the claim is about a parsed config
+snapshot and a read-back cell, and the parsed `ctl` replies are the
+evidence (stated per the vision ruling).
+
+### Changelog — 0.2.15
+
+- **New:** the config file — `bettermineshafts-server.toml`
+  (`ConfigKind::Server`) registered with `ConfigModule`'s defaults (the
+  game writes it under `config/` when missing, or reads the world's
+  `serverconfig/` copy first). Every consumed key threads through
+  `LayoutRequest`: `minY`/`maxY`, the ore enable/weights, all ten spawn
+  rates, the zombie percent and the small-shaft chain length, clamped to
+  the spec's ranges. `/bettermineshafts status` and `last` name the
+  values in force.
+- **Known gaps** unchanged apart from the config: below-floor
+  corridor-leg braces (the port hangs its beam above the floor — slice 7
+  deviation); biome decorations stay
+  `blocked(no-biome-or-feature-placement)`; vanilla suppression stays
+  `blocked(no-disable-vanilla-structure-hook)` — its key is now parsed
+  and stored but still threaded to nothing.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **config file (`ConfigModule` → `LayoutRequest`)** | tested — unit parse/clamp/round-trip over all 23 keys, rate 0/1 sweeps, per-rate gating (room/dungeon/end pieces/carts/torches), chain-length bounds, default summaries byte-identical; leg S: game-written default file found and edited to `smallShaftSpawnRate = 1`, relaunch, status + `last` config snapshots parsed, branch cell read back; `SELFTEST=15` counterfactual FAIL (47 seen vs 100000 demanded) |
+| `disableVanillaMineshafts` key | recorded-not-threaded — parsed/stored/read out; `blocked(no-disable-vanilla-structure-hook)` (unchanged) |
+| below-floor corridor-leg braces | not ported — next family (below) |
+| biome decorations | blocked — `blocked(no-biome-or-feature-placement)` |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+**The below-floor corridor-leg braces** — from slice 7's recorded
+deviation and slice 17's gaps: upstream hangs its leg braces *below* the
+corridor floor (variant 1: diagonal wedges at local y −1…−5 stepping away
+from each leg anchor along z; variant 2: cross-beams at y −1/−2,
+`BigTunnel.java:262-369`), while the port hangs its beam *above* the floor
+at the vault's spring line (y=5). It fits `content`/`deep`: a
+`runtime::below_floor_brace_cells(width, length, variant)` rule beside
+`hanging_support_cells`, written by `pieces::corridor_legs` with the
+palette's support block, no new saved fields (braces are blocks, not
+piece state) and no new API.
+
+The fail-capable assertions: (unit) a seed sweep over `assemble` finds
+both variants' brace cells strictly between that variant's leg columns
+(`edge` [1,7] / `inner` [2,6] of a 9-wide corridor) at local y −1..−5,
+never on a leg column and never above the floor; (in game) place
+`bettermineshafts:mineshaft_oak`, parse the corridor's `legs … at [lo, hi]`
+line from `/bettermineshafts last`, scan the corridor box's below-floor
+band with `ctl blocks` for the support block between the leg columns at
+floor−1/floor−2, and read one brace cell back with `ctl block`.
+`SELFTEST=16` demanding an impossible brace count keeps the leg
+red-capable.
+
+After that: the biome decorations stay
+`blocked(no-biome-or-feature-placement)` and vanilla suppression stays
+`blocked(no-disable-vanilla-structure-hook)`.

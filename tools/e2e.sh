@@ -140,6 +140,14 @@
 #      running outward, overlapping the segment), scans a head's box with
 #      `ctl blocks`, and reads one cell back with `ctl block`.
 #   SELFTEST=14   leg R demanding an impossible both-sides count (100000): FAIL + EXIT:1.
+#   S. the config file (0.2.15): `bettermineshafts-server.toml` (ConfigKind::Server)
+#      is written by the game with the defaults on first launch; the leg quits,
+#      rewrites `smallShaftSpawnRate = 1` into that exact file, relaunches the
+#      same world and places again. `/bettermineshafts status` must name the
+#      configured rate, the placed start's `/bettermineshafts last` must carry
+#      the same config snapshot with branch pieces grown, and one branch cell
+#      is read back with `ctl block`.
+#   SELFTEST=15   leg S demanding an impossible branch count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -445,6 +453,9 @@ TORCH_MIN=1
 # Leg R's counterfactual: no placed start shows 100000 both-sides straddles.
 BOTH_SIDES_MIN=1
 [ "$SELFTEST" = 14 ] && BOTH_SIDES_MIN=100000
+# Leg S's counterfactual: no configured start grows 100000 branch pieces.
+CONFIG_BRANCH_MIN=1
+[ "$SELFTEST" = 15 ] && CONFIG_BRANCH_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -2234,6 +2245,73 @@ for cand in "${STRADDLE_HEAD_CANDS[@]}"; do
 done
 [ -n "$STRADDLE_CELL" ] || fail "no scanned straddle head box held its rail/planks to read back"
 
+# ------------------------------------------------------------------ leg S
+say "S: the config file — smallShaftSpawnRate = 1 written before relaunch"
+CONFIG_FILE_FOUND=$(find "$SCRATCH" -name 'bettermineshafts-server.toml' 2>/dev/null | head -n 1)
+echo "  game-written config file: ${CONFIG_FILE_FOUND:-<none>}"
+[ -n "$CONFIG_FILE_FOUND" ] || fail "the game wrote no bettermineshafts-server.toml on first launch (register_configs did not run)"
+echo "  its default text (head): $(head -n 4 "$CONFIG_FILE_FOUND" | tr '\n' ' ')"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+sed -i 's/^smallShaftSpawnRate = .*/smallShaftSpawnRate = 1/' "$CONFIG_FILE_FOUND"
+grep -q '^smallShaftSpawnRate = 1$' "$CONFIG_FILE_FOUND" || fail "the configured rate did not land in $CONFIG_FILE_FOUND"
+echo "  configured: $(grep '^smallShaftSpawnRate' "$CONFIG_FILE_FOUND")"
+launch bettermineshafts "$GAME"
+STATUS_CFG=$(ctl command "/bettermineshafts status" | chat_all)
+echo "$STATUS_CFG"
+echo "$STATUS_CFG" | grep -q 'config .*smallShaftSpawnRate=1 ' \
+    || fail "status does not name the configured smallShaftSpawnRate=1: $STATUS_CFG"
+CONFIG_CELL=""; CONFIG_BRANCH_N=0; CONFIG_CHUNK=""; CONFIG_LAST=""
+# The proven site from legs A-R: after relaunch its chunks load from the
+# saved world, and `/place` regenerates over them as it did within the
+# first launch.
+forceload_site "$SITE_X" "$SITE_Z"
+go_to_site "$SITE_X" "$SITE_Z"
+resync "$SITE_X" "$SITE_Z"
+for cx in 61 62 63 64 65 66; do
+    for cz in 61 62 63 64 65 66; do
+        sx=$((cx * 16 + 3)); sz=$((cz * 16 + 3))
+        placed=$(place "$OAK" "$sx" "$sz")
+        case "$placed" in
+            Generated\ structure\ \"$OAK\"*) ;;
+            *) echo "  chunk $cx,$cz: $placed"; continue ;;
+        esac
+        LAST_CFG=$(ctl command "/bettermineshafts last $cx $cz" | chat_all)
+        echo "$LAST_CFG" | grep -m1 'last start' | sed 's/^/  /'
+        echo "$LAST_CFG" | grep -m1 ': config ' | sed 's/^/  /'
+        echo "$LAST_CFG" | grep -q ': config .*smallShaftSpawnRate=1 ' || continue
+        BN=$(echo "$LAST_CFG" | grep -m1 'last start' | sed -nE 's/.*branch ([0-9]+).*/\1/p')
+        [ -n "$BN" ] || continue
+        if [ "$BN" -lt "$CONFIG_BRANCH_MIN" ]; then
+            CONFIG_BRANCH_N=$BN; CONFIG_CHUNK="$cx,$cz"; CONFIG_LAST="$LAST_CFG"
+            continue
+        fi
+        BOX=$(echo "$LAST_CFG" | grep -m1 -E ': branch [0-9]+ box ' | sed -nE 's/.*box \[(-?[0-9]+), (-?[0-9]+), (-?[0-9]+)\]\.\.\[(-?[0-9]+), (-?[0-9]+), (-?[0-9]+)\] facing.*/\1 \2 \3 \4 \5 \6/p')
+        [ -n "$BOX" ] || continue
+        read -r BX1 BY1 BZ1 BX2 BY2 BZ2 <<<"$BOX"
+        ctl blocks "$BX1" "$BY1" "$BZ1" "$BX2" "$BY2" "$BZ2" > "$SCRATCH/config-branch.json"
+        POS=$(pos_in_box "$SCRATCH/config-branch.json" minecraft:rail)
+        if [ "$POS" = null ]; then POS=$(pos_in_box "$SCRATCH/config-branch.json" minecraft:powered_rail); fi
+        if [ "$POS" = null ]; then POS=$(pos_in_box "$SCRATCH/config-branch.json" minecraft:oak_planks); fi
+        [ "$POS" != null ] || continue
+        read -r CFG_X CFG_Y CFG_Z <<<"$(echo "$POS" | jq -r '.[0], .[1], .[2]' | tr '\n' ' ')"
+        ST=$(block_at "$CFG_X" "$CFG_Y" "$CFG_Z")
+        echo "ctl block $CFG_X $CFG_Y $CFG_Z -> $ST (inside the configured-rate branch box [$BX1,$BY1,$BZ1]..[$BX2,$BY2,$BZ2] at chunk $cx,$cz)"
+        case "$ST" in
+            minecraft:rail*|minecraft:powered_rail*|minecraft:oak_planks*) ;;
+            *) continue ;;
+        esac
+        CONFIG_CELL="$CFG_X $CFG_Y $CFG_Z"; CONFIG_BRANCH_N=$BN; CONFIG_CHUNK="$cx,$cz"; CONFIG_LAST="$LAST_CFG"
+        break 2
+    done
+done
+echo "  configured-rate branches: branch=$CONFIG_BRANCH_N (need >= $CONFIG_BRANCH_MIN), chunk ${CONFIG_CHUNK:-none}, SELFTEST=$SELFTEST"
+echo "$CONFIG_LAST" | grep -q ': config .*smallShaftSpawnRate=1 ' \
+    || fail "no placed start under the configured file carried the rate-1 config snapshot"
+[ "$CONFIG_BRANCH_N" -ge "$CONFIG_BRANCH_MIN" ] \
+    || fail "no placed start under smallShaftSpawnRate=1 grew $CONFIG_BRANCH_MIN branch pieces (found $CONFIG_BRANCH_N)"
+[ -n "$CONFIG_CELL" ] || fail "no branch cell under the configured rate read back"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
 echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); hanging"
@@ -2242,4 +2320,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back; both-sides straddle at chunk $STRADDLE_CHUNK (corridor facing $STRADDLE_CORRIDOR_FACING, $STRADDLE_HEAD_DESC, cell $STRADDLE_CELL, found $STRADDLE_FOUND_N) read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back; both-sides straddle at chunk $STRADDLE_CHUNK (corridor facing $STRADDLE_CORRIDOR_FACING, $STRADDLE_HEAD_DESC, cell $STRADDLE_CELL, found $STRADDLE_FOUND_N) read back; configured rate smallShaftSpawnRate=1 (chunk $CONFIG_CHUNK, branch $CONFIG_BRANCH_N, cell $CONFIG_CELL) read back"

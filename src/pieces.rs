@@ -35,8 +35,8 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    self, BlockRef, Box3, Facing, LegVariant, MinecartKind, Opening, OreType, Palette, PieceKind,
-    PieceSpec, Randomizer, TurnDirection, Weighted,
+    self, BlockRef, Box3, Config, Facing, LegVariant, MinecartKind, Opening, OreType, Palette,
+    PieceKind, PieceSpec, Randomizer, TurnDirection, Weighted,
 };
 
 /// How far a leg reaches down before the port stops looking for ground.
@@ -553,14 +553,20 @@ pub struct Piece {
     pub spec: PieceSpec,
     pub palette: Palette,
     pub blocks: Arc<Resolved>,
+    /// The settings in force when this piece was generated (or loaded):
+    /// the writer-side rates (lanterns, cobwebs, carts, torches) roll
+    /// against it. Not part of the saved tag — a saved piece keeps its
+    /// geometry; only its decoration rolls read the current settings.
+    pub config: Config,
 }
 
 impl Piece {
-    pub fn new(spec: PieceSpec, palette: Palette, blocks: Arc<Resolved>) -> Self {
+    pub fn new(spec: PieceSpec, palette: Palette, blocks: Arc<Resolved>, config: Config) -> Self {
         Self {
             spec,
             palette,
             blocks,
+            config,
         }
     }
 
@@ -1039,7 +1045,7 @@ impl Piece {
         for y in from[1]..=to[1] {
             for x in from[0]..=to[0] {
                 for z in from[2]..=to[2] {
-                    if self.roll(ctx) < runtime::COBWEB_SPAWN_RATE {
+                    if self.roll(ctx) < self.config.cobweb_spawn_rate {
                         self.set_if_air(ctx, [x, y, z], self.blocks.cobweb);
                     }
                 }
@@ -1081,7 +1087,7 @@ impl Piece {
     /// brief's rail-bearing rule). The entity is written only in the chunk
     /// pass that holds the cell.
     fn minecarts(&self, ctx: &mut dyn PieceContext, centre_x: i32) {
-        for (z, kind) in runtime::minecart_cells_for_piece(&self.spec) {
+        for (z, kind) in runtime::minecart_cells_for_piece_with(&self.spec, &self.config) {
             let local = [centre_x, 1, z];
             if !self.visible(ctx, local) {
                 continue;
@@ -1109,7 +1115,7 @@ impl Piece {
         while z <= d {
             let mut placed = false;
             for x in 3..=w - 3 {
-                if self.roll(ctx) < runtime::LANTERN_SPAWN_RATE {
+                if self.roll(ctx) < self.config.lantern_spawn_rate {
                     let ceiling = self
                         .get(ctx, [x, 8, z])
                         .is_some_and(|state| !ctx.is_air(state));
@@ -1223,7 +1229,7 @@ impl Piece {
     /// behind it is not air and the torch cell itself is air, upstream's
     /// `canPlace` (`:212`, `:219`). The facing steps toward the centre line.
     fn branch_torches(&self, ctx: &mut dyn PieceContext, w: i32) {
-        for (cell, facing) in runtime::branch_torch_cells_for_piece(&self.spec) {
+        for (cell, facing) in runtime::branch_torch_cells_for_piece_with(&self.spec, &self.config) {
             let wall = [if cell[0] == 1 { 0 } else { w }, cell[1], cell[2]];
             let wall_solid = self.get(ctx, wall).is_some_and(|state| !ctx.is_air(state));
             if wall_solid && self.is_air_mut(ctx, cell) {
