@@ -59,13 +59,15 @@
 #                  the earlier counterfactual, kept so the readout stays fail-capable.
 #   SELFEST=3     leg G with impossible decoration expectations (100000 cells of each
 #                  id) — the counterfactual that proves the new leg can fail: FAIL + EXIT:1.
-#   H. the corridor legs' below-floor braces (0.2.16; the 0.2.4 above-floor beam at
-#      floor+5 is removed): `/bettermineshafts last` prints each corridor's leg columns
-#      (`at [lo, hi]`); the scan asserts oak_fence brace rows strictly between those columns
-#      below the floor (floor-1/-2 at the leg stations), no fence on the leg columns below
-#      the floor, no complete beam row left at floor+5, and reads one brace cell back with
-#      `ctl block`.
-#   SELFTEST=4    leg H with an impossible brace-cell expectation (100000): FAIL + EXIT:1.
+#   H. variant-1 leg wedges (0.2.17; 0.2.16 hung normalized cross rows between the legs):
+#      `/bettermineshafts last` prints each corridor's leg columns (`at [lo, hi]`); the scan
+#      asserts the adjusted oak_fence wedges sit ON those columns below the floor — a full
+#      leg's trail is 12 cells, so >= 12 on-column cells in the floor-5..floor-1 band —
+#      nothing between the columns below the floor, no complete beam row left at floor+5
+#      (the removed 0.2.4 beam), and reads one wedge cell back with full state (`state_at`:
+#      the wedge support carries north/south true). A lava column below an anchor takes no
+#      wedge upstream, so the read-back tries each anchor leg's first wedge cell.
+#   SELFTEST=4    leg H with an impossible wedge-cell expectation (100000): FAIL + EXIT:1.
 #   SELFTEST=16   leg H (0.2.16) with the same impossible expectation: FAIL + EXIT:1.
 #   I. the upstream 9-segment branch bound (0.2.5): `/bettermineshafts last` prints every
 #      branch/stair box in chain order; a placed start must show a contiguous run of >= 4
@@ -151,6 +153,12 @@
 #      the same config snapshot with branch pieces grown, and one branch cell
 #      is read back with `ctl block`.
 #   SELFTEST=15   leg S demanding an impossible branch count (100000): FAIL + EXIT:1.
+#   T. faithful variant geometry, inner half (0.2.17): the ice variant's corridors are
+#      `legVariant: inner`, whose braces upstream fills from the LEG RANDOMIZER
+#      (`generateLegsVariant2`), not the support block. The leg places the ice structure,
+#      parses a corridor's `legs inner at [lo, hi]`, scans its floor-2..floor-1 band for
+#      packed_ice/blue_ice inside the cross-row span, and reads one brace cell back.
+#   SELFTEST=17   leg T demanding an impossible ice-brace count (100000): FAIL + EXIT:1.
 set -Eeuo pipefail
 
 CLONE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -423,8 +431,8 @@ ROOM_BRICK_MIN=30
 IRON_BARS_MIN=1
 CRAFTING_TABLE_MIN=1
 [ "$SELFTEST" = 3 ] && { IRON_BARS_MIN=100000; CRAFTING_TABLE_MIN=100000; }
-# Leg H's counterfactual: no corridor hangs 100000 brace cells between its legs below
-# the floor (SELFTEST=16 is slice 19's number for the same leg; 4 is kept as an alias).
+# Leg H's counterfactual: no corridor trails 100000 wedge cells on its legs below the
+# floor (SELFTEST=16 is slice 19's number for the same leg; 4 is kept as an alias).
 BRACE_MIN=1
 { [ "$SELFTEST" = 4 ] || [ "$SELFTEST" = 16 ]; } && BRACE_MIN=100000
 # Leg I's counterfactual: no placed start shows a 100000-segment branch run.
@@ -460,6 +468,9 @@ BOTH_SIDES_MIN=1
 # Leg S's counterfactual: no configured start grows 100000 branch pieces.
 CONFIG_BRANCH_MIN=1
 [ "$SELFTEST" = 15 ] && CONFIG_BRANCH_MIN=100000
+# Leg T's counterfactual: no ice corridor hangs 100000 leg-randomizer brace cells.
+INNER_MIN=1
+[ "$SELFTEST" = 17 ] && INNER_MIN=100000
 echo "$STATUS" | grep -q "$OAK" || fail "status does not name the carried structure"
 echo "$STATUS" | grep -q 'biomes 4 required (+3 optional)' \
     || fail "status does not report the four required biomes"
@@ -685,15 +696,18 @@ case "$ROOM_STATE" in
     *) fail "the room's floor cell at $RX $RY $RZ reads $ROOM_STATE" ;;
 esac
 
-say "H: the corridor legs' below-floor braces hang between the leg lines (0.2.16)"
+say "H: variant-1 leg wedges trail their successful legs on the leg columns (0.2.17)"
 # `/bettermineshafts last` prints each corridor's box and leg columns (`at [lo, hi]`). A fresh
-# placement's first edge corridor is scanned from five below its floor to its ceiling: the
-# brace rows at floor-1/-2 must sit strictly between the leg columns at a brace station
-# (local z=8, seven blocks along from z=1), no fence may sit on a leg column below the floor,
-# and no complete beam row may remain at floor+5 (the removed 0.2.4 above-floor beam;
-# rolled support-post cells from `corridor_supports` may sit there, but never a full row).
-# Fresh placements are used so no later wave's carve can have overwritten the braces.
-BRACE_AT=""; BRACE_LO=""; BRACE_HI=""; BRACE_Y=""; BRACE_BETWEEN=0; BRACE_ABOVE_ROW=0
+# placement's first edge corridor is scanned from five below its floor to its ceiling:
+# upstream's variant-1 wedges sit ON the leg columns (12 cells per generated leg), nothing
+# hangs between the columns below the floor, and no complete beam row may remain at floor+5
+# (the removed 0.2.4 above-floor beam; rolled support-post cells from `corridor_supports`
+# may sit there, but never a full row). One wedge cell is read back with its full state: the
+# variant-1 support adjustment connects the fence north/south. A lava column below an
+# anchor takes no wedge (and no leg), so the read-back tries each anchor leg's first wedge
+# cell (local z=1, 10, 13, 22 at y=-1) on both columns until one reads as the wedge fence.
+# Fresh placements are used so no later wave's carve can have overwritten the wedges.
+BRACE_AT=""; BRACE_LO=""; BRACE_HI=""; BRACE_Y=""; BRACE_ONLEGS=0; BRACE_ABOVE_ROW=0; BRACE_STATE=""
 for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
     read -r CX CZ <<<"$CH"
     SX=$((CX * 16 + 3)); SZ=$((CZ * 16 + 3))
@@ -723,44 +737,57 @@ for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
         *) fail "unknown corridor facing: $FACING" ;;
     esac
     ctl blocks "$X1" "$((Y1 - 5))" "$Z1" "$X2" "$Y2" "$Z2" > "$SCRATCH/braces.json"
-    BRACE_JSON=$(jq -c --argjson floorY "$Y1" --argjson beamY "$BY" --argjson aboveY "$AY" \
+    BRACE_JSON=$(jq -c --argjson floorY "$Y1" --argjson aboveY "$AY" \
         --argjson lo "$LO" --argjson hi "$HI" \
         --argjson sec "$SEC" --argjson main "$MAIN" --argjson station "$STATION" '
         [.blocks[] | select(.[3] | startswith("minecraft:oak_fence"))] as $f
         | ($f | map(select(.[1] >= ($floorY - 5) and .[1] <= ($floorY - 1)))) as $below
-        | ($f | map(select(.[1] == $beamY))) as $atY
         | ($f | map(select(.[1] == $aboveY))) as $above
         | { between: ($below | map(select(.[$sec] > $lo and .[$sec] < $hi)) | length),
             onlegs: ($below | map(select(.[$sec] == $lo or .[$sec] == $hi)) | length),
-            row: ($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length),
-            above_row: ($above | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length),
-            cell: (($atY | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station))
-                    | .[0]) // [0, 0, 0]) }' "$SCRATCH/braces.json")
-    ROW_N=$(echo "$BRACE_JSON" | jq -r '.row')
+            above_row: ($above | map(select(.[$sec] > $lo and .[$sec] < $hi and .[$main] == $station)) | length) }' "$SCRATCH/braces.json")
     BETWEEN_N=$(echo "$BRACE_JSON" | jq -r '.between')
     ONLEGS_N=$(echo "$BRACE_JSON" | jq -r '.onlegs')
     ABOVE_ROW_N=$(echo "$BRACE_JSON" | jq -r '.above_row')
     ROW_WANT=$((HI - LO - 1))
-    echo "  below-floor braces: floor=$Y1 y=$BY between=$BETWEEN_N onlegs=$ONLEGS_N stationRow=$ROW_N/$ROW_WANT aboveRowAtFloorPlus5=$ABOVE_ROW_N/$ROW_WANT (facing $FACING)"
-    if [ "$ROW_N" = "$ROW_WANT" ] && [ "$ONLEGS_N" = 0 ] && [ "$ABOVE_ROW_N" -lt "$ROW_WANT" ]; then
-        BRACE_LO=$LO; BRACE_HI=$HI; BRACE_Y=$BY; BRACE_BETWEEN=$BETWEEN_N
-        BRACE_ABOVE_ROW=$ABOVE_ROW_N
-        BRACE_AT=$(echo "$BRACE_JSON" | jq -r '.cell | .[0], .[1], .[2]' | tr '\n' ' ')
-        break
+    echo "  below-floor wedges: floor=$Y1 y=$BY onlegs=$ONLEGS_N between=$BETWEEN_N aboveRowAtFloorPlus5=$ABOVE_ROW_N/$ROW_WANT (facing $FACING)"
+    if [ "$ONLEGS_N" -ge 12 ] && [ "$BETWEEN_N" = 0 ] && [ "$ABOVE_ROW_N" -lt "$ROW_WANT" ]; then
+        for LSEC in "$LO" "$HI"; do
+            for LZ in 1 10 13 22; do
+                case "$FACING" in
+                    south) MX=$LSEC; MZ=$((Z1 + LZ)) ;;
+                    north) MX=$LSEC; MZ=$((Z2 - LZ)) ;;
+                    east)  MX=$((X1 + LZ)); MZ=$LSEC ;;
+                    west)  MX=$((X2 - LZ)); MZ=$LSEC ;;
+                esac
+                WST=$(state_at "$MX" "$BY" "$MZ")
+                case "$WST" in
+                    minecraft:oak_fence*)
+                        BRACE_AT="$MX $BY $MZ"; BRACE_STATE=$WST
+                        echo "  wedge cell $MX $BY $MZ -> $WST (first wedge cell of a leg at column $LSEC)"
+                        break 2 ;;
+                esac
+            done
+        done
+        if [ -n "$BRACE_AT" ]; then
+            BRACE_LO=$LO; BRACE_HI=$HI; BRACE_Y=$BY; BRACE_ONLEGS=$ONLEGS_N
+            BRACE_ABOVE_ROW=$ABOVE_ROW_N
+            break
+        fi
+        echo "  chunk $CX,$CZ: no anchor leg's first wedge cell read back as oak_fence"
     fi
 done
 [ -n "$BRACE_AT" ] \
-    || fail "no placed corridor hung complete below-floor braces between its leg lines (SELFTEST=$SELFTEST)"
+    || fail "no placed corridor trailed variant-1 wedges on its leg columns (SELFTEST=$SELFTEST)"
 read -r BX BYY BZ <<<"$BRACE_AT"
-BRACE_STATE=$(block_at "$BX" "$BYY" "$BZ")
-echo "ctl block $BX $BYY $BZ -> $BRACE_STATE (a below-floor brace cell between legs at [$BRACE_LO, $BRACE_HI])"
+echo "ctl block $BX $BYY $BZ -> $(block_at "$BX" "$BYY" "$BZ") (a variant-1 wedge cell on a leg column of [$BRACE_LO, $BRACE_HI], full state $BRACE_STATE)"
 case "$BRACE_STATE" in
     minecraft:oak_fence*) ;;
-    *) fail "the below-floor brace cell at $BX $BYY $BZ reads $BRACE_STATE" ;;
+    *) fail "the variant-1 wedge cell at $BX $BYY $BZ reads $BRACE_STATE" ;;
 esac
-echo "  below-floor braces: between=$BRACE_BETWEEN (need >= $BRACE_MIN), legs [$BRACE_LO, $BRACE_HI] at y $BRACE_Y, above-floor beam row=$BRACE_ABOVE_ROW (incomplete), SELFTEST=$SELFTEST"
-[ "$BRACE_BETWEEN" -ge "$BRACE_MIN" ] \
-    || fail "no $BRACE_MIN-cell below-floor brace span between the leg lines: $BRACE_BETWEEN"
+echo "  variant-1 wedges: onlegs=$BRACE_ONLEGS (need >= $BRACE_MIN and >= 12), legs [$BRACE_LO, $BRACE_HI] at y $BRACE_Y, above-floor beam row=$BRACE_ABOVE_ROW (incomplete), SELFTEST=$SELFTEST"
+[ "$BRACE_ONLEGS" -ge "$BRACE_MIN" ] \
+    || fail "no $BRACE_MIN-cell variant-1 wedge trail on the leg columns: $BRACE_ONLEGS"
 
 say "G: the room's conditional decorations — covered-ceiling bars, half-chance crafting table"
 # Both decorations are rolls, not guaranteed signatures: bars need a covered ceiling cell
@@ -2314,10 +2341,82 @@ echo "$CONFIG_LAST" | grep -q ': config .*smallShaftSpawnRate=1 ' \
     || fail "no placed start under smallShaftSpawnRate=1 grew $CONFIG_BRANCH_MIN branch pieces (found $CONFIG_BRANCH_N)"
 [ -n "$CONFIG_CELL" ] || fail "no branch cell under the configured rate read back"
 
+say "T: variant-2 braces fill from the leg randomizer — packed_ice/blue_ice below an inner corridor (0.2.17)"
+# `/bettermineshafts last` prints an ice corridor's `legs inner at [lo, hi]`. Upstream's
+# variant 2 fills its station cells from the LEG RANDOMIZER (`generateLegsVariant2`), and
+# the ice config's leg randomizer is packed_ice (default) with blue_ice at 0.5. The scan
+# reads the floor-2..floor-1 band inside the cross-row span (local x1..7, world secondary
+# lo-1..hi+1): a station's y-1 row alone is 21 cells, so >= 20 ice cells is the shape
+# floor, and one brace cell is read back at its own coordinate with its full state.
+INNER_AT=""; INNER_LO=""; INNER_HI=""; INNER_Y=""; INNER_N=0; INNER_STATE=""; INNER_CHUNK=""
+for CH in "64 64" "64 65" "65 64" "63 64" "64 63" "62 64" "64 62"; do
+    read -r CX CZ <<<"$CH"
+    SX=$((CX * 16 + 3)); SZ=$((CZ * 16 + 3))
+    PLACED=$(place "$ICE" "$SX" "$SZ")
+    case "$PLACED" in Generated\ structure\ \"$ICE\"*) ;; *) echo "  chunk $CX,$CZ: $PLACED"; continue ;; esac
+    ctl wait 20 >/dev/null
+    resync "$SX" "$SZ"
+    LAST=$(ctl command "/bettermineshafts last $CX $CZ" | chat_all)
+    CORRIDOR=$(echo "$LAST" | grep -m1 ': corridor .* legs inner at' || true)
+    [ -n "$CORRIDOR" ] || { echo "  chunk $CX,$CZ: no inner corridor line"; continue; }
+    echo "  chunk $CX,$CZ: $CORRIDOR"
+    BOX=$(echo "$CORRIDOR" | sed -n \
+        's/.*box \[\([-0-9]*\), \([-0-9]*\), \([-0-9]*\)\]\.\.\[\([-0-9]*\), \([-0-9]*\), \([-0-9]*\)\].*/\1 \2 \3 \4 \5 \6/p')
+    [ -n "$BOX" ] || fail "could not read the corridor's box: $CORRIDOR"
+    read -r X1 Y1 Z1 X2 Y2 Z2 <<<"$BOX"
+    FACING=$(echo "$CORRIDOR" | sed -n 's/.*facing \([a-z]*\) legs.*/\1/p')
+    LOHI=$(echo "$CORRIDOR" | sed -n 's/.*legs inner at \[\([-0-9]*\), \([-0-9]*\)\].*/\1 \2/p')
+    [ -n "$FACING" ] && [ -n "$LOHI" ] || fail "could not read facing/leg columns: $CORRIDOR"
+    read -r LO HI <<<"$LOHI"
+    BY=$((Y1 - 1))
+    case "$FACING" in
+        south) SEC=0 ;;
+        north) SEC=0 ;;
+        east)  SEC=2 ;;
+        west)  SEC=2 ;;
+        *) fail "unknown corridor facing: $FACING" ;;
+    esac
+    ctl blocks "$X1" "$((Y1 - 2))" "$Z1" "$X2" "$((Y1 - 1))" "$Z2" > "$SCRATCH/inner.json"
+    ICE_N=$(jq -c --argjson lo1 "$((LO - 1))" --argjson hi1 "$((HI + 1))" --argjson sec "$SEC" '
+        [.blocks[] | select((.[3] | startswith("minecraft:packed_ice")) or (.[3] | startswith("minecraft:blue_ice")))
+         | select(.[$sec] >= $lo1 and .[$sec] <= $hi1)] | length' "$SCRATCH/inner.json")
+    echo "  inner braces: floor=$Y1 iceCellsInBand=$ICE_N (facing $FACING)"
+    if [ "$ICE_N" -ge 20 ]; then
+        for CAND in "$((LO - 1)) 0" "$((LO + 1)) 0" "$LO 3" "$((LO + 2)) 3"; do
+            read -r CSEC CMZ <<<"$CAND"
+            case "$FACING" in
+                south) MX=$CSEC; MZ=$((Z1 + CMZ)) ;;
+                north) MX=$CSEC; MZ=$((Z2 - CMZ)) ;;
+                east)  MX=$((X1 + CMZ)); MZ=$CSEC ;;
+                west)  MX=$((X2 - CMZ)); MZ=$CSEC ;;
+            esac
+            IST=$(state_at "$MX" "$BY" "$MZ")
+            case "$IST" in
+                minecraft:packed_ice*|minecraft:blue_ice*)
+                    INNER_AT="$MX $BY $MZ"; INNER_STATE=$IST
+                    echo "  brace cell $MX $BY $MZ -> $IST (a leg-randomizer brace cell)"
+                    break ;;
+            esac
+        done
+        if [ -n "$INNER_AT" ]; then
+            INNER_LO=$LO; INNER_HI=$HI; INNER_Y=$BY; INNER_N=$ICE_N; INNER_CHUNK="$CX,$CZ"
+            break
+        fi
+        echo "  chunk $CX,$CZ: no candidate brace cell read back as packed_ice/blue_ice"
+    fi
+done
+[ -n "$INNER_AT" ] \
+    || fail "no placed inner corridor hung leg-randomizer braces below its floor (SELFTEST=$SELFTEST)"
+read -r IX IYY IZ <<<"$INNER_AT"
+echo "ctl block $IX $IYY $IZ -> $(block_at "$IX" "$IYY" "$IZ") (a variant-2 brace cell below the inner corridor at chunk $INNER_CHUNK, full state $INNER_STATE)"
+echo "  variant-2 braces: iceCells=$INNER_N (need >= $INNER_MIN), legs [$INNER_LO, $INNER_HI] at y $INNER_Y, chunk $INNER_CHUNK, SELFTEST=$SELFTEST"
+[ "$INNER_N" -ge "$INNER_MIN" ] \
+    || fail "no $INNER_MIN-cell variant-2 brace span below an inner corridor: $INNER_N"
+
 echo "PASS: bettermineshafts — $OAK generates entrance/corridor/stair/room in a real level"
 echo "      (ladder $LADDER_AT, rail $RAIL_AT, ascending stair rail $STAIR_X $STAIR_Y $STAIR_Z,"
-echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); below-floor"
-echo "      oak_fence braces between legs [$BRACE_LO, $BRACE_HI] at y=$BRACE_Y read back at $BRACE_AT;"
+echo "      room bricks $RX $RY $RZ, iron_bars=$IRON_N, crafting_table=$CRAFT_N); variant-1"
+echo "      oak_fence wedges on legs [$BRACE_LO, $BRACE_HI] at y=$BRACE_Y read back at $BRACE_AT ($BRACE_STATE); variant-2 ice braces $INNER_N cells below legs [$INNER_LO, $INNER_HI] at chunk $INNER_CHUNK, cell $INNER_AT read back;"
 echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknown id refused,"
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"

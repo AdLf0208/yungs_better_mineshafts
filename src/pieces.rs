@@ -79,6 +79,9 @@ impl ResolvedRandomizer {
 pub struct Resolved {
     pub main: BlockState,
     pub support: BlockState,
+    /// The support block after `generateLegsVariant1`'s adjustment (tall walls / connected
+    /// fence / no `up`); the wedge block of variant-1 legs.
+    pub support_wedge: BlockState,
     pub slab: BlockState,
     pub gravel: BlockState,
     pub stone_wall: BlockState,
@@ -356,9 +359,12 @@ pub fn resolve(
     ] = <[BlockState; 7]>::try_from(always).map_err(|_| {
         StructureError("bettermineshafts: the fixed block table is the wrong length".into())
     })?;
+    let support = state(&palette.blocks.support)?;
+    let support_wedge = wedge_support(metadata, support);
     Ok(Resolved {
         main: state(&palette.blocks.main)?,
-        support: state(&palette.blocks.support)?,
+        support,
+        support_wedge,
         slab: state(&palette.blocks.slab)?,
         gravel: state(&palette.blocks.gravel)?,
         stone_wall: state(&palette.blocks.stone_wall)?,
@@ -466,6 +472,30 @@ fn resolve_state(
             reference.name, reference.properties
         ))
     })
+}
+
+/// `BigTunnel.generateLegsVariant1`'s support adjustment (`BigTunnel.java:264-272`): a wall
+/// support grows tall north/south walls, a fence support connects north/south, and either
+/// drops `up`. Properties the block does not have stay absent, as upstream's `contains`;
+/// a refused adjustment keeps the unadjusted state rather than failing the piece.
+fn wedge_support(metadata: &dyn BlockMetadata, support: BlockState) -> BlockState {
+    let has = |name: &str| support.property(metadata, name).ok().flatten().is_some();
+    let mut adjusted = support;
+    if has("north_wall") && has("south_wall") {
+        adjusted = adjusted
+            .with(metadata, "north_wall", "tall")
+            .unwrap_or(adjusted);
+        adjusted = adjusted
+            .with(metadata, "south_wall", "tall")
+            .unwrap_or(adjusted);
+    } else if has("north") && has("south") {
+        adjusted = adjusted.with(metadata, "north", "true").unwrap_or(adjusted);
+        adjusted = adjusted.with(metadata, "south", "true").unwrap_or(adjusted);
+    }
+    if has("up") {
+        adjusted = adjusted.with(metadata, "up", "false").unwrap_or(adjusted);
+    }
+    adjusted
 }
 
 fn resolve_randomizer(
@@ -794,14 +824,40 @@ impl Piece {
         }
     }
 
+    /// Whether the column under a variant-1 leg anchor reaches lava before solid ground
+    /// (`BetterMineshaftPiece.generateLegOrChain:259-270`): scan down while the cells are
+    /// air or water; lava fails the leg, anything else (or the scan limit, or a cell
+    /// outside this chunk pass) succeeds it. Bounded by `MAX_LEG_DEPTH`, the leg writer's
+    /// own reach. Upstream also scans the other replaceable decorations (glow lichen,
+    /// seagrass, snow, …); the port's scan stops at the first other block, which can only
+    /// succeed a leg upstream would have kept scanning — never fail one it would pass.
+    fn lava_below(&self, ctx: &mut dyn PieceContext, x: i32, z: i32) -> bool {
+        for depth in 1..=MAX_LEG_DEPTH {
+            let Some(state) = self.get(ctx, [x, -depth, z]) else {
+                return false;
+            };
+            if ctx.is_air(state) {
+                continue;
+            }
+            match ctx.metadata().name(state.block()) {
+                Ok("minecraft:lava") => return true,
+                Ok("minecraft:water") => continue,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// `BigTunnel.generateLegsVariant1/2`: the corridor's two leg lines run the length of the
     /// segment on the columns the palette's `legVariant` names, each leg reaching down to the
-    /// ground the way a wall's does, and braces hang BELOW the floor between the lines
-    /// (`runtime::below_floor_brace_cells`) — the palette's support block, on the columns
-    /// strictly between the legs at local y −1/−2, never on a leg column and never above
-    /// the floor. The braces are written unconditionally (not air-only like upstream's
+    /// ground the way a wall's does, and the variant's braces hang BELOW the floor in their
+    /// faithful shapes (`runtime::edge_leg_braces` / `runtime::inner_leg_braces`): variant 1
+    /// trails adjusted-support wedges on each generated leg's own column (a lava column
+    /// takes no wedge), variant 2 fills its station cells from the leg randomizer. The
+    /// braces are still written unconditionally where visible (not air-only like upstream's
     /// `replaceAirOrChains`): embedded in the terrain below the floor they are invisible
-    /// in solid ground, so overwriting it changes no visible block above the floor.
+    /// in solid ground, so overwriting it changes no visible block above the floor, and
+    /// wherever the cells below are air the result is upstream's.
     fn corridor_legs(&self, ctx: &mut dyn PieceContext, w: i32, d: i32) {
         for x in runtime::corridor_leg_columns(w + 1, self.palette.leg_variant) {
             for z in 0..=d {
@@ -812,9 +868,26 @@ impl Piece {
                 self.leg(ctx, x, z);
             }
         }
-        for [x, y, z] in runtime::below_floor_brace_cells(w + 1, d + 1, self.palette.leg_variant) {
-            if self.visible(ctx, [x, y, z]) {
-                self.set(ctx, [x, y, z], self.blocks.support);
+        match self.palette.leg_variant {
+            LegVariant::Edge => {
+                for (leg, cells) in runtime::edge_leg_braces(w + 1, d + 1) {
+                    if self.lava_below(ctx, leg[0], leg[1]) {
+                        continue;
+                    }
+                    for cell in cells {
+                        if self.visible(ctx, cell) {
+                            self.set(ctx, cell, self.blocks.support_wedge);
+                        }
+                    }
+                }
+            }
+            LegVariant::Inner => {
+                for cell in runtime::inner_leg_braces(w + 1, d + 1) {
+                    if self.visible(ctx, cell) {
+                        let picked = self.pick(ctx, &self.blocks.leg_random);
+                        self.set(ctx, cell, picked);
+                    }
+                }
             }
         }
     }

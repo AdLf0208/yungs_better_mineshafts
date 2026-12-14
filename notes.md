@@ -3425,3 +3425,170 @@ leg-randomizer block choice (slice 19's recorded normalizations) — it fits `co
 with the block id per variant read back (`packed_ice`/blue-ice for inner, support wedges on
 the leg columns for edge). It is a fidelity slice, not a missing family, so it should only be
 scheduled when a pin change or a reviewer asks for exact wedge shapes.
+
+## Slice 20 — biome/suppression re-gate at 11cd443; faithful variant leg geometry (0.2.17), 2026-12-14
+
+**Taken from the brief** (`var/migration/brief-slice-bettermineshafts-biomeregates.md`): gate-first
+re-check of the two standing blocked gaps at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins `e59da909…`), then the recorded fallback if both stay absent. Version
+**0.2.16 → 0.2.17** (verified unused), `content`/`deep`, LGPL-3.0-only rank 1. No publishing
+(the orchestrator appends green slices to the open request for this id). Evidence:
+`ports/_shared/evidence/bettermineshafts-biomeregates/gate.log`.
+
+### Gate first — both axes re-measured at 11cd443
+
+**Biome decorations: `blocked(no-biome-or-feature-placement)` — stands.**
+
+- `PieceContext` (`crates/horizon-mod-vocab/src/world/structure_type.rs:286-323` at the pin;
+  SDK `surface.json` traits[115]) exposes exactly 13 methods — `metadata`, `chunk`,
+  `chunk_box`, `random`, `state`, `state_with`, `is_air`, `block`, `set_block`, `height`,
+  `solid_render`, `entity`, `block_entity`. No biome read, no configured-feature placement.
+  The module header is explicit: "There is no `Host` here" (`:8-15`), and `after_place`
+  receives the same `PieceContext` (`:78-84`).
+- The `LevelRef` surfaces the brief names exist but only on the server `Host`, unreachable
+  during generation: `level_biome_at` (`host/levels.rs:124`, Side: server),
+  `level_set_biome` (`:1722`), `level_find_closest_biome` (`:39`), and
+  `level_generate_tree` (`:1701`, configured feature by id). None is callable from
+  `post_process`.
+- `GenerationContext::noise_biome` (`structure_type.rs:274`) answers at start-find only and
+  returns an opaque `BiomeId` (`:231-236`, `pub(crate)` index, constructor hidden in
+  `__private`, `exports/structure_type.rs:7-11`): equality only, no name or tag resolution
+  anywhere in the vocab (`BlockMetadata` has no biome method), and
+  `column_has_valid_biome` (`:277`) is a boolean against the structure's own biomes. It
+  cannot select snow/cactus/mushroom decoration kinds per piece.
+- `BiomeModifiersRegistrar` (`parts/biome_modifiers.rs:28-51`) adds/removes features and
+  spawns on named biomes when the world's tables build — biome-wide, not a piece-local
+  conditional placement. `VanillaStages.features`
+  (`world/chunk_generator.rs:69-70`) is a stage flag for a mod's own registered chunk
+  generator's level; this port registers none. `register_density_function_type`
+  (`parts/dimensions.rs:72`) is terrain density. None places a configured feature inside a
+  mineshaft piece or reads its biome. No placement API was invented; no tick-time retrofit
+  was substituted for upstream's `postProcess` placement.
+
+**Vanilla suppression: `blocked(no-disable-vanilla-structure-hook)` — stands.**
+
+- Of 819 surface hooks, the structure-named ones are `structure_grow` (listen-only,
+  post-hoc; `hooks/structure_grow.rs`) and `block_grow_feature` (sapling growth cancel;
+  `hooks/block_grow_feature.rs`). No hook can veto a vanilla structure start.
+- No `horizon:disables` key is consumed at this pin: the exact-string grep over every pin
+  crate finds no consumer, and `docs/modpacks.md:765` records that nothing writes the key
+  any more. A data-pack `structure_set` replacement
+  (`crates/horizon-world/src/worldgen/overrides.rs:3-8,39`) would be unconditional and
+  config-blind — `disableVanillaMineshafts = false` could never restore vanilla — and
+  redefining a vanilla id from a mod is refused (`docs/modpacks.md:298`); `horizon:add_to`
+  only appends (`docs/modding/src/how-to/content-mods.md:983-989`). The config key stays
+  parsed, stored and read out, threaded to nothing (slice 18).
+
+**Fallback gate:** slice 19's `## Next slice` records faithful variant geometry as fitting
+`content`/`deep` with no new API (same `pieces::corridor_legs`), so the fallback was taken:
+slice 19's two normalization deviations are now removed.
+
+### What it adds
+
+- **`runtime::edge_leg_braces`** replaces the normalized cross rows: the eight variant-1
+  legs (x=1 and x=width−2, anchors z=0, length/2−1, length/2, length−1) each with their
+  12 wedge cells on the leg column at local y −1…−5 (`BigTunnel.java:281-338`, re-read at
+  clone `255d1367`).
+- **`runtime::inner_leg_braces`**: variant-2's station cells (`:347-367`) — y−1 full-width
+  rows, leg-column singles, the y−1 rectangle and the y−2 singles at stations
+  z = 0, 7, 14, 21 — deduplicated and clamped to the segment.
+- **`pieces::corridor_legs`** writes them faithfully: variant 1 trails wedges only behind
+  a generated leg (`lava_below`: the `generateLegOrChain:259-270` scan — air/water down,
+  lava fails the leg) in the property-adjusted support block (`wedge_support`:
+  `north_wall`/`south_wall` tall, else `north`/`south` true, `up` false, via
+  `BlockState::property`/`with` at resolve, `BigTunnel.java:264-272`); variant 2 fills
+  per cell from the leg randomizer (`pick` over `blocks.leg_random`, as `leg()` already
+  did for the leg lines).
+- **Retained deviations (recorded):** the write condition stays overwrite-where-visible
+  rather than upstream's air-only `replaceAirOrChains` (slice 19 deviation 3 — identical
+  wherever the cells below are air, and what makes the e2e scans below solid floors
+  meaningful); the leg lines still run every z (the port's standing shape, unchanged);
+  the lava scan stops at the first non-air/non-water block (upstream also scans the other
+  replaceable decorations — this can only succeed a leg upstream would keep scanning);
+  upstream's chain-up half of `generateLegOrChain` is not replicated (as elsewhere);
+  variant-2 picks re-roll per chunk pass, the leg writer's existing pattern. No new saved
+  fields: braces are blocks, and every saved tag from earlier versions loads unchanged.
+
+### TDD
+
+Red first (`evidence/bettermineshafts/variant-red.log`, forwarded remote runner, exit 101):
+`edge_leg_wedges_trail_each_anchor_leg_on_its_own_column` and
+`inner_leg_braces_match_generate_legsvariant2_cells` against the missing API (2× E0425).
+Green: **71 passed, 0 failed** (the normalized-cross-row sweep was replaced by the two
+faithful-table tests, written from the upstream literals as independent expected sets).
+
+### Verification (this job, 2026-12-14; `BUILD_LOCAL` unset forwarded first for every step — unit, ladder and package steps remote-forwarded green; two exact steps failed forwarded and were logged, then scoped local: the launcher build, exit 127 twice (`variant-launcher-forwarded.log` — the remote runner has no repo-level `launcher-game.sh`), and the e2e step, `missing horizon-client` EXIT:1 (`e2e-variant-forwarded-fail.log` — the remote has no launcher-exported game); scoped local steps are `cargo fmt --manifest-path`, that launcher build, and the three e2e legs)
+
+| Check | Evidence |
+|---|---|
+| `cargo test --offline` | **71 passed, 0 failed** (red in `variant-red.log`; first ladder attempt failed clippy `type_complexity` on two annotations, fixed by inference, re-run green in `variant-ladder.log`) |
+| `cargo clippy --offline --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `cargo horizon-mod build` (×2, `cmp` identical) | **124,935 B**, SHA-256 `91b4a2f80edd7b4e7ff3dedf9c1231f5eac6c859e2d960ec9845f2428746b818`, **42 entries**, version **0.2.17** |
+| `cargo horizon-mod check` / `fits --build 11cd443` | exit 0 (`native-1/11cd4438…/e59da909…`, `11cd443 made for`) |
+| `tools/carry_proof.py` | PASS — 34 files identical |
+| `verify-sdk-package.py bettermineshafts` | **1/1** (124,935 B / `91b4a2f8…`, runtime byte-identical, package matches tree, skills PASS; its test-log line cites the older `turn-test2.log` — the 71-test run is in `variant-ladder.log`) |
+| ladder log | `evidence/bettermineshafts/variant-ladder.log` (`CHECK_EXIT:0`), copy in `repin-11cd443/sdk-ladder.log` |
+| e2e default (legs A–T) | **PASS + `E2E EXIT:0`** (`e2e-variant-default.log`): leg H re-derived — corridor 2 `[1030,-52,1023]..[1053,-45,1031]` facing east, `legs edge at [1024, 1030]`; below-floor scan found **onlegs=96 between=0** (8 legs × 12 wedge cells, nothing between the columns), `ctl block 1031 -53 1024 -> minecraft:oak_fence` with full state `[east=true,north=true,south=true,…]` (the variant-1 adjustment); leg T (new): the ice corridor `legs inner at [1025, 1029]`, **166** packed_ice/blue_ice cells in the floor-2..floor-1 band, `ctl block 1030 -53 1024 -> minecraft:packed_ice` |
+| e2e `SELFTEST=17` | **FAIL + `E2E EXIT:1`** (`e2e-variant-selftest17.log`): `FAIL: no 100000-cell variant-2 brace span below an inner corridor: 164`. The first attempt failed earlier at leg Q's pre-existing torch-scan flake (readout torches 3, no scanned box held one — `variant-selftest17-attempt1.log`); the rerun passed Q and failed at T as intended |
+| e2e `CONTROL=1` | **FAIL + `E2E EXIT:1`** (`e2e-variant-control.log`): id refused, ladder/rail/planks/ice/iron-bars/crafting-table/oak_fence all 0 in the site column |
+| prior legs | A–G and I–S green in the same default run (probe readout `59 pieces` byte-identical under the default config, ice palette, stair rail, room bricks/decorations, branch run, turn corner, intersections I4/I5, ore/zombie, dungeon, surface tunnel, minecart selector, branch torches, both-sides straddle, config rate legs all re-asserted). The only leg anchors re-derived are H (cross rows → wedges on the columns) and the new T. No screenshot was taken: the claims are about parsed block states in scanned bands, and the parsed `ctl blocks` numbers are the evidence (stated per the vision ruling). |
+
+Legs H and T verbatim (default run):
+
+```
+== H: variant-1 leg wedges trail their successful legs on the leg columns (0.2.17) ==
+  chunk 64,64: bettermineshafts: corridor 2 box [1030, -52, 1023]..[1053, -45, 1031] facing east legs edge at [1024, 1030]
+  below-floor wedges: floor=-52 y=-53 onlegs=96 between=0 aboveRowAtFloorPlus5=0/5 (facing east)
+  wedge cell 1031 -53 1024 -> minecraft:oak_fence[east=true,north=true,south=true,waterlogged=false,west=false] (first wedge cell of a leg at column 1024)
+ctl block 1031 -53 1024 -> minecraft:oak_fence (a variant-1 wedge cell on a leg column of [1024, 1030], full state …)
+  variant-1 wedges: onlegs=96 (need >= 1 and >= 12), legs [1024, 1030] at y -53, above-floor beam row=0 (incomplete), SELFTEST=0
+== T: variant-2 braces fill from the leg randomizer — packed_ice/blue_ice below an inner corridor (0.2.17) ==
+place bettermineshafts:mineshaft_ice 1027 -20 1027 -> Generated structure "bettermineshafts:mineshaft_ice" at 1027, -20, 1027
+  chunk 64,64: bettermineshafts: corridor 2 box [1030, -52, 1023]..[1053, -45, 1031] facing east legs inner at [1025, 1029]
+  inner braces: floor=-52 iceCellsInBand=166 (facing east)
+  brace cell 1030 -53 1024 -> minecraft:packed_ice (a leg-randomizer brace cell)
+ctl block 1030 -53 1024 -> minecraft:packed_ice (a variant-2 brace cell below the inner corridor at chunk 64,64, full state minecraft:packed_ice)
+  variant-2 braces: iceCells=166 (need >= 1), legs [1025, 1029] at y -53, chunk 64,64, SELFTEST=0
+PASS: bettermineshafts — …
+E2E EXIT:0
+```
+
+### Changelog — 0.2.17
+
+- **Fixed:** the corridor-leg braces now take upstream's faithful variant shapes. Variant 1
+  (edge) trails property-adjusted support wedges on each generated leg's own column
+  (12 cells per leg, nothing between the columns; a lava column below the anchor takes no
+  wedge). Variant 2 (inner) fills its station cells from the leg randomizer instead of the
+  support block. Slice 19's normalized cross rows (one shape generalized to both variants,
+  support block for both) are gone; the remaining recorded deviations are the
+  overwrite-where-visible write condition and the port's every-z leg lines.
+- **Re-gated at 11cd443:** biome decorations stay blocked(no-biome-or-feature-placement)
+  and vanilla suppression stays blocked(no-disable-vanilla-structure-hook) — both
+  re-measured this slice with citations (gate section above; evidence in
+  `ports/_shared/evidence/bettermineshafts-biomeregates/gate.log`).
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| **faithful variant leg geometry (`BigTunnel.generateLegsVariant1/2`)** | tested — unit sweeps against the upstream literals (8 legs × 12 wedge cells on their columns; variant-2 station cells clamped to the segment; red before the rules existed); leg H re-derived: `legs edge at [lo, hi]` parsed, below-floor band scanned (**96** on-column wedge cells, **0** between, no floor+5 beam row), one wedge cell read back with full adjusted state; leg T (new): ice corridor `legs inner at [lo, hi]` parsed, floor-2..floor-1 band scanned for packed_ice/blue_ice (**166** cells), one brace cell read back; `SELFTEST=17` counterfactual FAIL (164 seen vs 100000 demanded) |
+| biome decorations | blocked — `blocked(no-biome-or-feature-placement)` (re-measured at 11cd443, gate section above) |
+| vanilla mineshaft suppression | blocked — `blocked(no-disable-vanilla-structure-hook)` (re-measured at 11cd443, gate section above; config key recorded-not-threaded) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+## Next slice
+
+No unbuilt piece family remains, and both standing blocked gaps were re-measured at 11cd443
+this slice. Per the notes' standing order, **re-check both axes at every new pin before
+other work**: if a pin lands a biome read or configured-feature placement on
+`PieceContext`, the biome decorations are the next family (per-biome parsed assertion in
+game: placed mineshaft decoration blocks per biome exact against a different-biome
+control); if a pin lands a vanilla-structure disable surface (a `horizon:disables`-style
+key the game consumes, or a start veto), suppression follows (vanilla mineshaft absent,
+parsed, with the config key off as the counterfactual). Until then there is no honest
+behaviour slice left in this port: the remaining recorded deviations (every-z leg lines
+against upstream's anchor-only legs, the missing chain-up at lava legs, the
+overwrite-where-visible braces) are fidelity polish to take only when a pin or a reviewer
+asks for exact leg geometry.

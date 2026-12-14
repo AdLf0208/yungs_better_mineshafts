@@ -2039,32 +2039,99 @@ pub fn corridor_leg_columns(width: i32, variant: LegVariant) -> [i32; 2] {
     }
 }
 
-/// The cells of the braces hung below a corridor's floor between its two leg lines.
+/// The wedge cells trailing each variant-1 (`edge`) leg, grouped by that leg.
 ///
-/// Upstream splits on the palette's `legVariant` (`BigTunnel.generateLegs`,
-/// `BigTunnel.java:253-260`): `EDGE` builds variant 1 — legs at x=1 and `LOCAL_X_END-1`
-/// (7 on a 9-wide corridor) at z anchors 0, 11, 12 and 23, each successful leg trailed by
-/// support-block wedges at local y −1…−5 stepping along z on the leg column itself
-/// (`:281-338`) — and anything else builds variant 2: legs at x=2 and `LOCAL_X_END-2` (6)
-/// at stations z+1 for z = 0, 7, 14, 21 (`:343-345`), trailed by leg-randomizer cross
-/// cells at y −1/−2 (`:347-367`).
-///
-/// This port normalizes both variants to the brief's sweepable shape: at variant 2's leg
-/// stations (every seven blocks from local z=1), two stacked cross rows at y=−1 and y=−2
-/// of the palette's support block span the columns strictly between that variant's leg
-/// columns. Local `[x, y, z]` cells, always below the floor, never on a leg column.
-pub fn below_floor_brace_cells(width: i32, length: i32, variant: LegVariant) -> Vec<[i32; 3]> {
-    let [lo, hi] = corridor_leg_columns(width, variant);
-    let mut cells = Vec::new();
-    let mut z = 1;
-    while z < length {
-        for y in [-1, -2] {
-            for x in (lo + 1)..hi {
-                cells.push([x, y, z]);
+/// Upstream splits the corridor legs on the palette's `legVariant`
+/// (`BigTunnel.generateLegs`, `BigTunnel.java:253-260`): `EDGE` builds variant 1 — legs at
+/// x=1 and `LOCAL_X_END-1` (7 on a 9-wide corridor) anchored at z=0, 11, 12 and
+/// `LOCAL_Z_END` (23), and a leg that *generated* (no lava in the replaceable column below
+/// it, `generateLegOrChain`) trails support-block wedges **on its own column** stepping
+/// down-forward along z (`:281-338`): anchor 0 writes y−1 z1..5, y−2 z1..3, y−3 z1..2 and
+/// y−4/−5 z1; anchor 11 steps back (y−1 z6..10, …); 12 steps forward again; 23 steps back.
+/// The writer (`pieces::corridor_legs`) applies the successful-leg condition and the
+/// support-block property adjustment; this rule is only the cells. Local `[x, y, z]` cells,
+/// 12 per leg, always below the floor, clamped to the segment as upstream's
+/// `getBlockAtFixed` nulls outside.
+pub fn edge_leg_braces(width: i32, length: i32) -> Vec<([i32; 2], Vec<[i32; 3]>)> {
+    // (y, dz_lo, dz_hi) rows of one wedge, stepping away from its anchor along z.
+    const FORWARD: [(i32, i32, i32); 5] =
+        [(-1, 1, 5), (-2, 1, 3), (-3, 1, 2), (-4, 1, 1), (-5, 1, 1)];
+    const BACKWARD: [(i32, i32, i32); 5] = [
+        (-1, -5, -1),
+        (-2, -3, -1),
+        (-3, -2, -1),
+        (-4, -1, -1),
+        (-5, -1, -1),
+    ];
+    let anchors = [
+        (0, &FORWARD),
+        (length / 2 - 1, &BACKWARD),
+        (length / 2, &FORWARD),
+        (length - 1, &BACKWARD),
+    ];
+    let mut legs = Vec::new();
+    for x in corridor_leg_columns(width, LegVariant::Edge) {
+        for (anchor, rows) in anchors {
+            let mut cells = Vec::new();
+            for &(y, lo, hi) in rows {
+                for dz in lo..=hi {
+                    let z = anchor + dz;
+                    if (0..length).contains(&z) {
+                        cells.push([x, y, z]);
+                    }
+                }
             }
+            legs.push(([x, anchor], cells));
+        }
+    }
+    legs
+}
+
+/// The brace cells of one variant-2 (`inner`) corridor segment, below its floor.
+///
+/// Upstream's variant 2 (`BigTunnel.generateLegsVariant2`, `BigTunnel.java:341-369`): legs
+/// at x=2 and `LOCAL_X_END-2` (6) at stations z+1 for z = 0, 7, 14, 21, and at each such
+/// station the **leg randomizer** fills (`:347-367`, the writer picks per cell): y−1 across
+/// x1..7 over z..z+2; y−1 singles on the leg columns at z+3 and z+6; a y−1 rectangle
+/// x3..5 over z+3..z+6; and y−2 singles on the leg columns at z and z+2 plus x1, 3, 5, 7 at
+/// z+1. Local `[x, y, z]` cells, deduplicated and clamped to the segment as upstream's
+/// `getBlockAtFixed` nulls outside (the z=21 station's z+3.. cells at 24+ fall away).
+pub fn inner_leg_braces(width: i32, length: i32) -> Vec<[i32; 3]> {
+    let [lo, hi] = corridor_leg_columns(width, LegVariant::Inner);
+    let mut cells = Vec::new();
+    let mut z = 0;
+    while z < length {
+        for x in (lo - 1)..=hi + 1 {
+            for dz in 0..=2 {
+                cells.push([x, -1, z + dz]);
+            }
+        }
+        cells.push([lo, -1, z + 3]);
+        cells.push([hi, -1, z + 3]);
+        for x in (lo + 1)..=(hi - 1) {
+            for dz in 3..=6 {
+                cells.push([x, -1, z + dz]);
+            }
+        }
+        cells.push([lo, -1, z + 6]);
+        cells.push([hi, -1, z + 6]);
+        for (x, dz) in [
+            (lo, 0),
+            (hi, 0),
+            (lo, 2),
+            (hi, 2),
+            (lo - 1, 1),
+            (hi + 1, 1),
+            (lo + 1, 1),
+            (hi - 1, 1),
+        ] {
+            cells.push([x, -2, z + dz]);
         }
         z += 7;
     }
+    cells.retain(|c| c[0] >= 0 && c[0] < width && c[2] >= 0 && c[2] < length);
+    cells.sort_unstable();
+    cells.dedup();
     cells
 }
 
@@ -3491,72 +3558,122 @@ smallShaftPieceChainLength = 5000
     }
 
     #[test]
-    fn below_floor_braces_span_between_the_leg_lines_below_the_floor() {
-        // Upstream hangs its corridor-leg braces BELOW the floor (variant 1 wedges at local
-        // y -1..-5 along z; variant 2 cross-beams at y -1/-2, `BigTunnel.java:262-369`): every
-        // brace cell of both variants sits strictly between that variant's leg columns
-        // (`edge` [1,7], `inner` [2,6] on a 9-wide corridor), below the floor (local y<0),
-        // never on a leg column and never above the floor.
+    fn edge_leg_wedges_trail_each_anchor_leg_on_its_own_column() {
+        // `BigTunnel.generateLegsVariant1` (`BigTunnel.java:281-338`): legs at x=1 and x=7,
+        // anchors z=0, 11, 12 and 23; each generated leg trails support-block wedges ON its
+        // own column stepping along z (anchor 0: y-1 z1..5, y-2 z1..3, y-3 z1..2, y-4/-5 z1;
+        // anchor 11 steps back; 12 steps forward; 23 steps back). The expected cells are
+        // those literals, written out independently of the rule under test.
         let (width, length) = (CORRIDOR_DIMS[0], CORRIDOR_DIMS[2]);
-        for variant in [LegVariant::Edge, LegVariant::Inner] {
-            let legs = corridor_leg_columns(width, variant);
-            let cells = below_floor_brace_cells(width, length, variant);
-            assert!(!cells.is_empty(), "{variant:?}: no below-floor braces");
-            for [x, y, z] in &cells {
-                assert!(
-                    *x > legs[0] && *x < legs[1],
-                    "{variant:?}: brace x={x} is not strictly between the leg columns {legs:?}"
-                );
-                assert!(
-                    (-5..=-1).contains(y),
-                    "{variant:?}: brace y={y} is not below the floor (local -5..=-1)"
-                );
-                assert!(
-                    *z >= 0 && *z < length,
-                    "{variant:?}: brace station z={z} is outside the segment"
-                );
+        let legs = edge_leg_braces(width, length);
+        assert_eq!(legs.len(), 8, "two leg columns x four anchors");
+        let trails = [
+            (
+                0,
+                [(-1, 1, 5), (-2, 1, 3), (-3, 1, 2), (-4, 1, 1), (-5, 1, 1)],
+            ),
+            (
+                11,
+                [
+                    (-1, -5, -1),
+                    (-2, -3, -1),
+                    (-3, -2, -1),
+                    (-4, -1, -1),
+                    (-5, -1, -1),
+                ],
+            ),
+        ];
+        let mut expected: Vec<([i32; 2], Vec<[i32; 3]>)> = Vec::new();
+        for x in [1, 7] {
+            for &(anchor, rows) in &trails {
+                let anchor = if anchor == 0 { anchor } else { length - 13 };
+                let mut cells: Vec<[i32; 3]> = rows
+                    .iter()
+                    .flat_map(|&(y, lo, hi)| (lo..=hi).map(move |dz| [x, y, anchor + dz]))
+                    .collect();
+                cells.sort_unstable();
+                expected.push(([x, anchor], cells));
             }
-            let mut stations: Vec<i32> = cells.iter().map(|cell| cell[2]).collect();
-            stations.sort_unstable();
-            stations.dedup();
-            assert_eq!(
-                stations,
-                [1, 8, 15, 22],
-                "{variant:?}: brace stations are not seven blocks apart from z=1"
+            for &(anchor, rows) in &trails {
+                let anchor = if anchor == 0 { length / 2 } else { length - 1 };
+                let mut cells: Vec<[i32; 3]> = rows
+                    .iter()
+                    .flat_map(|&(y, lo, hi)| (lo..=hi).map(move |dz| [x, y, anchor + dz]))
+                    .collect();
+                cells.sort_unstable();
+                expected.push(([x, anchor], cells));
+            }
+        }
+        let mut got = legs.clone();
+        for (_, cells) in &mut got {
+            cells.sort_unstable();
+        }
+        got.sort_by_key(|(leg, _)| *leg);
+        expected.sort_by_key(|(leg, _)| *leg);
+        assert_eq!(
+            got, expected,
+            "variant-1 wedges are not upstream's per-leg trails"
+        );
+        for (leg, cells) in &legs {
+            assert_eq!(cells.len(), 12, "leg {leg:?}: one wedge is 5+3+2+1+1 cells");
+            assert!(
+                cells
+                    .iter()
+                    .all(|c| c[0] == leg[0] && c[1] < 0 && (0..length).contains(&c[2])),
+                "leg {leg:?}: a wedge cell left its column or the floor: {cells:?}"
             );
-            for z in &stations {
-                for y in [-1, -2] {
-                    let row: Vec<i32> = cells
-                        .iter()
-                        .filter(|cell| cell[2] == *z && cell[1] == y)
-                        .map(|cell| cell[0])
-                        .collect();
-                    assert_eq!(
-                        row,
-                        (legs[0] + 1..legs[1]).collect::<Vec<_>>(),
-                        "{variant:?} z={z} y={y}: the brace row does not span the whole gap \
-                         between the legs"
-                    );
+        }
+    }
+
+    #[test]
+    fn inner_leg_braces_match_generate_legsvariant2_cells() {
+        // `BigTunnel.generateLegsVariant2` (`BigTunnel.java:341-369`): stations z=0, 7, 14, 21;
+        // per station the leg-randomizer cells listed at :347-367. The expected set is written
+        // from those lines directly, clamped to the segment as `getBlockAtFixed` nulls outside.
+        let (width, length) = (CORRIDOR_DIMS[0], CORRIDOR_DIMS[2]);
+        let mut expected: Vec<[i32; 3]> = Vec::new();
+        for z in [0, 7, 14, 21] {
+            for x in 1..=7 {
+                for dz in 0..=2 {
+                    expected.push([x, -1, z + dz]);
                 }
             }
+            expected.push([2, -1, z + 3]);
+            expected.push([6, -1, z + 3]);
+            for x in 3..=5 {
+                for dz in 3..=6 {
+                    expected.push([x, -1, z + dz]);
+                }
+            }
+            expected.push([2, -1, z + 6]);
+            expected.push([6, -1, z + 6]);
+            for (x, y, dz) in [
+                (2, -2, 0),
+                (6, -2, 0),
+                (2, -2, 2),
+                (6, -2, 2),
+                (1, -2, 1),
+                (7, -2, 1),
+                (3, -2, 1),
+                (5, -2, 1),
+            ] {
+                expected.push([x, y, z + dz]);
+            }
         }
-        // The edge variant's wider gap carries wider braces than the inner variant's.
-        let edge_n = below_floor_brace_cells(width, length, LegVariant::Edge).len();
-        let inner_n = below_floor_brace_cells(width, length, LegVariant::Inner).len();
-        assert!(
-            edge_n > inner_n,
-            "edge braces ({edge_n} cells) should span more than the inner braces ({inner_n})"
+        expected.retain(|c| c[2] < length);
+        expected.sort_unstable();
+        expected.dedup();
+        let mut got = inner_leg_braces(width, length);
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(
+            got, expected,
+            "variant-2 braces are not upstream's station cells"
         );
-        // The old above-floor beam (local y=5, removed with slice 19) must not be among
-        // the braces: no cell at or above the floor (local y>=0).
-        for variant in [LegVariant::Edge, LegVariant::Inner] {
-            assert!(
-                below_floor_brace_cells(width, length, variant)
-                    .iter()
-                    .all(|cell| cell[1] < 0),
-                "{variant:?}: a brace sits at or above the floor"
-            );
-        }
+        assert!(
+            got.iter().all(|c| c[1] < 0),
+            "a variant-2 brace sits at or above the floor"
+        );
     }
 
     /// Whether `piece` is a segment `previous` spawns: it runs along one of the
