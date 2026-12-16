@@ -385,6 +385,14 @@ place() { # structure x z
             *)
                 if [ "$widened" = 1 ]; then
                     ctl command "forceload remove $((x - 120)) $((z - 120)) $((x + 120)) $((z + 120))" >/dev/null 2>&1 || true
+                    # The widened square overlapped the site ring, so that remove
+                    # already dropped part of it. Re-adding the site ring on the
+                    # remainder exceeds the 256-chunk cap and is refused silently:
+                    # measured, the ring shrank with every widened placement, and a
+                    # later box scan then read unloaded chunks as air (leg R's head
+                    # box read 75 planks in one run and 0 in the next with the same
+                    # piece counts). Clear what is left of the site ring first.
+                    ctl command "forceload remove $((SITE_X - 120)) $((SITE_Z - 120)) $((SITE_X + 120)) $((SITE_Z + 120))" >/dev/null 2>&1 || true
                     ctl command "forceload add $((SITE_X - 120)) $((SITE_Z - 120)) $((SITE_X + 120)) $((SITE_Z + 120))" >/dev/null 2>&1 || true
                 fi
                 break ;;
