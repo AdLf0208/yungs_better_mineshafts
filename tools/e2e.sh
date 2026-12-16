@@ -2075,7 +2075,16 @@ done
 # must fail here.
 LOOT_MIN=1
 [ "$SELFTEST" = 18 ] && LOOT_MIN=100000
-LOOT_IDS=" activator_rail beetroot_seeds book bread coal detector_rail diamond enchanted_golden_apple glow_berries gold_ingot golden_apple iron_ingot iron_pickaxe lapis_lazuli melon_seeds music_disc_bounce name_tag powered_rail pumpkin_seeds rail redstone torch "
+LOOT_IDS=" activator_rail beetroot_seeds book bread coal detector_rail diamond enchanted_book enchanted_golden_apple glow_berries gold_ingot golden_apple iron_ingot iron_pickaxe lapis_lazuli melon_seeds music_disc_bounce name_tag powered_rail pumpkin_seeds rail redstone torch "
+# The table's own vocabulary is the authority when the prepared resources carry
+# it: the hand list above once missed `enchanted_book`, which the table's
+# `enchant_randomly` function can make from its `book` entry (measured in a
+# hosted run: the opened barrel generated minecraft:enchanted_book).
+LOOT_TABLE_JSON="$RES/data/minecraft/loot_table/chests/abandoned_mineshaft.json"
+if [ -f "$LOOT_TABLE_JSON" ]; then
+    LOOT_IDS=" $(grep -o '"name": *"minecraft:[a-z0-9_]*"' "$LOOT_TABLE_JSON" | sed 's/.*"minecraft://; s/"$//' | sort -u | tr '\n' ' ') "
+    if grep -q 'enchant_randomly' "$LOOT_TABLE_JSON"; then LOOT_IDS="$LOOT_IDS enchanted_book "; fi
+fi
 container_items() { # x y z -> one "id count" line per non-empty slot
     ctl container "$1" "$2" "$3" 2>/dev/null \
         | jq -r '[.slots[]? | select(. != null)] | .[] | "\(.item) \(.count)"' 2>/dev/null || true
@@ -2106,6 +2115,18 @@ ITEMS=$(container_items "$LBX" "$LBY" "$LBZ")
 ITEM_N=$(printf '%s\n' "$ITEMS" | grep -c . || true)
 echo "  room loot barrel opened: ctl container -> $(printf '%s' "$ITEMS" | tr '\n' '|')"
 ctl close >/dev/null 2>&1 || true
+# The reader's differential: a plain barrel (no loot table) reads empty, so the
+# nonzero read above is the payload's generated loot, not the reader.
+PLAIN_ABOVE=$(block_at "$LBX" "$((LBY + 1))" "$LBZ")
+case "$PLAIN_ABOVE" in
+    minecraft:air|minecraft:cave_air)
+        ctl command "setblock $LBX $((LBY + 1)) $LBZ minecraft:barrel" >/dev/null 2>&1 || true
+        PLAIN_N=$(container_items "$LBX" "$((LBY + 1))" "$LBZ" | grep -c . || true)
+        echo "  plain barrel control at $LBX $((LBY + 1)) $LBZ: $PLAIN_N item(s)"
+        [ "$PLAIN_N" -eq 0 ] || fail "the plain barrel control held $PLAIN_N item(s): the container reader is not trustworthy"
+        ctl command "setblock $LBX $((LBY + 1)) $LBZ minecraft:air" >/dev/null 2>&1 || true ;;
+    *) echo "  plain barrel control skipped: $PLAIN_ABOVE above the loot barrel is not air" ;;
+esac
 BAD_LOOT=""
 while read -r LID _LCNT; do
     [ -n "$LID" ] || continue
