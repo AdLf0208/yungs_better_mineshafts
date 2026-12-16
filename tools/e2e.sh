@@ -344,13 +344,24 @@ go_to_site() { # x z
 # Force the client to re-request the site's chunks: one received before the
 # placement shows the placed blocks, one arriving after replaces them.
 resync() { # x z
-    local x=$1 z=$2
+    local x=$1 z=$2 tries=0 pending terrain
     ctl tp "$((x + 512)).5 120 $((z + 512)).5" >/dev/null 2>&1 || true
     ctl wait-ready 240 >/dev/null 2>&1 || true
     ctl wait 40 >/dev/null
     ctl tp "$((x + 8)).5 120 $((z + 8)).5" >/dev/null 2>&1 || true
     ctl wait-ready 240 >/dev/null 2>&1 || true
-    ctl wait 40 >/dev/null
+    # Fixed sleeps lost the chunk race under load (a box read 0 while its
+    # content was still arriving; the same box read content in another run).
+    # Wait on the client's own readout instead: nothing still generating,
+    # meshing or uploading, and no near terrain still coming in.
+    while :; do
+        read -r pending terrain <<<"$(ctl state 2>/dev/null | jq -r '"\(.pending_chunks // 0) \(.terrain_loading // false)"' 2>/dev/null || echo '0 false')"
+        [ "$pending" = 0 ] && [ "$terrain" = false ] && break
+        tries=$((tries + 1))
+        [ "$tries" -le 30 ] || break
+        ctl wait 20 >/dev/null
+    done
+    ctl wait 20 >/dev/null
 }
 
 # The column a start lives in: the 16x16 chunk from y -56 (below the config's
