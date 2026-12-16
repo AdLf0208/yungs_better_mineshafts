@@ -1108,8 +1108,21 @@ esac
 go_to_site $((TCX * 16)) $((TCZ * 16))
 resync $((TCX * 16)) $((TCZ * 16))
 read -r TX1 TY1 TZ1 TX2 TY2 TZ2 <<<"$TURN_BOX"
-ctl blocks "$TX1" "$TY1" "$TZ1" "$TX2" "$TY2" "$TZ2" > "$SCRATCH/turn.json"
-TURN_CURVED=$(jq -r '[.blocks[] | select(.[3] | contains("north_east") or contains("north_west") or contains("south_east") or contains("south_west"))] | length' "$SCRATCH/turn.json")
+# The client can hold a stale copy of a chunk (the old state = air) until it is
+# re-requested; resync forces that, but its fixed waits can lose the race under
+# load (measured: the same turn box read curved rails=1 in two hosted runs and 0
+# in the next, with an identical piece readout). Re-read after a fresh resync
+# before declaring the box empty.
+TURN_CURVED=0; TURN_TRIES=0
+while :; do
+    ctl blocks "$TX1" "$TY1" "$TZ1" "$TX2" "$TY2" "$TZ2" > "$SCRATCH/turn.json"
+    TURN_CURVED=$(jq -r '[.blocks[] | select(.[3] | contains("north_east") or contains("north_west") or contains("south_east") or contains("south_west"))] | length' "$SCRATCH/turn.json")
+    [ "$TURN_CURVED" -ge 1 ] && break
+    TURN_TRIES=$((TURN_TRIES + 1))
+    [ "$TURN_TRIES" -le 3 ] || break
+    echo "  turn box read no curved rail (try $TURN_TRIES); resyncing and re-reading"
+    resync $((TCX * 16)) $((TCZ * 16))
+done
 CURVED_POS=$(jq -c '[.blocks[] | select(.[3] | contains("north_east") or contains("north_west") or contains("south_east") or contains("south_west"))][0] | .[0:3]' "$SCRATCH/turn.json")
 echo "  turn box [$TX1,$TY1,$TZ1]..[$TX2,$TY2,$TZ2]: curved rails=$TURN_CURVED (want shape=$TURN_SHAPE)"
 [ "$TURN_CURVED" -ge 1 ] || fail "the turn box holds no curved corner rail"
@@ -2350,6 +2363,15 @@ for cand in "${STRADDLE_HEAD_CANDS[@]}"; do
     H_PLANKS=$(count_of "$SCRATCH/straddle-head.json" minecraft:oak_planks)
     H_RAILS=$(count_of "$SCRATCH/straddle-head.json" minecraft:rail)
     H_POWERED=$(count_of "$SCRATCH/straddle-head.json" minecraft:powered_rail)
+    if [ $((H_PLANKS + H_RAILS + H_POWERED)) -eq 0 ]; then
+        # A stale client chunk reads as air; re-request and re-read once.
+        resync $((RCX2 * 16)) $((RCZ2 * 16))
+        ctl blocks "$HX1" "$HY1" "$HZ1" "$HX2" "$HY2" "$HZ2" > "$SCRATCH/straddle-head.json"
+        H_PLANKS=$(count_of "$SCRATCH/straddle-head.json" minecraft:oak_planks)
+        H_RAILS=$(count_of "$SCRATCH/straddle-head.json" minecraft:rail)
+        H_POWERED=$(count_of "$SCRATCH/straddle-head.json" minecraft:powered_rail)
+        echo "  (head box re-read after resync: oak_planks=$H_PLANKS rail=$H_RAILS powered_rail=$H_POWERED)"
+    fi
     echo "  straddle head ($HKIND facing $HFACING at chunk $HLABEL) box [$HX1,$HY1,$HZ1]..[$HX2,$HY2,$HZ2]: oak_planks=$H_PLANKS rail=$H_RAILS powered_rail=$H_POWERED"
     H_POS=$(pos_in_box "$SCRATCH/straddle-head.json" minecraft:rail)
     if [ "$H_POS" = null ]; then H_POS=$(pos_in_box "$SCRATCH/straddle-head.json" minecraft:powered_rail); fi
