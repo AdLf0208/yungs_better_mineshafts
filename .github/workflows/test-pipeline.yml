@@ -526,7 +526,7 @@ jobs:
               E2E_TMP="$E2E_ROOT/scratch" \
               SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-guest.sock" \
               SHOT_DIR="$PWD/e2e-shots" LOG="$RUNNER_TEMP/e2e-selftest-transcript.log" \
-              SELFTEST=1 \
+              SELFTEST=18 \
               timeout 2400 bash tools/e2e.sh > "$RUNNER_TEMP/e2e-selftest.log" 2>&1
           code=$?
           tail -n 40 "$RUNNER_TEMP/e2e-selftest-transcript.log" 2>/dev/null || tail -n 40 "$RUNNER_TEMP/e2e-selftest.log"
