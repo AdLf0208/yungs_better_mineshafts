@@ -2,7 +2,7 @@
 # In-game check for YUNG's Better Mineshafts (SDK package, mod API 0.2) — the launcher leg.
 #
 # The package is compiled into a game by Horizon's launcher at the SDK pin
-# (`0b14f8a`, launcher 0.2.78); `ports/tools/launcher-game.sh run bettermineshafts`
+# (`0b14f8a`, launcher 0.2.78); `ports/tools/gh-slice.sh (hosted) bettermineshafts`
 # builds it, exports the game into `~/.cache/horizon-e2e/` and runs this script in
 # a build slot. Nothing here reads `/tmp`: scratch, sockets and worlds live under
 # `E2E_TMP` (the cache root).
@@ -124,8 +124,16 @@
 #      (`ctl entities` by type and `ctl state`'s carts), its cell read back as
 #      a rail; then, in a room-bearing start's brick-floor column, it reads a
 #      furnace cell back and lists its coal with `ctl container`, plus the
-#      room's loot barrel cell.
+#      room's loot barrel cell; finally it opens that barrel as a player would
+#      (`ctl interact`) and asserts the items the abandoned-mineshaft table
+#      generated into it: the read before opening is 0 items (a payload is a
+#      table, not items), the read after holds >= 1 item and every id is one
+#      the table can produce. One shared writer
+#      (`pieces::loot_container_payload`) feeds this barrel, the zombie room's
+#      barrel, the dungeon's chests and the chest minecart.
 #   SELFTEST=12   leg P demanding an impossible minecart count (100000): FAIL + EXIT:1.
+#   SELFTEST=18   leg P's loot readback demanding an impossible item count
+#                 (100000): the opened barrel can never satisfy it: FAIL + EXIT:1.
 #   Q. branch wall torches (0.2.13): `SmallTunnel.generateTorches`
 #      (`SmallTunnel.java:203-225`) rolls `torchSpawnRate` (0.02) per local z off
 #      support stations and hangs a `minecraft:wall_torch` on a branch side wall,
@@ -184,11 +192,11 @@ say() { echo "== $* =="; }
 
 [ -n "$GAME" ] || {
     echo "GAME is required: the SDK package is built into a game by the launcher," >&2
-    echo "  ports/tools/launcher-game.sh run bettermineshafts" >&2
+    echo "  ports/tools/gh-slice.sh (hosted) bettermineshafts" >&2
     exit 1
 }
 [ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
-[ -n "$CTL" ] || { echo "CTL is required (ports/tools/launcher-game.sh env bettermineshafts)" >&2; exit 1; }
+[ -n "$CTL" ] || { echo "CTL is required (ports/tools/hosted workflow env (gh-slice.sh) bettermineshafts)" >&2; exit 1; }
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
 
@@ -353,7 +361,7 @@ box() { # x z out-file
 }
 
 place() { # structure x z
-    local id=$1 x=$2 z=$3 reply attempt=0
+    local id=$1 x=$2 z=$3 reply attempt=0 widened=0
     while :; do
         reply=$(ctl command "place structure $id $x -20 $z" | chat)
         # On stderr: the caller captures this function's stdout as the reply itself.
@@ -363,9 +371,31 @@ place() { # structure x z
                 attempt=$((attempt + 1))
                 echo "  place attempt $attempt: $reply" >&2
                 [ "$attempt" -lt 6 ] || fail "the start's chunks never loaded: $reply"
-                ctl wait 120 >/dev/null
+                # The pin checks EVERY chunk of the start's box before placing
+                # (place_check_loaded over start.bounding_box), and a mineshaft's box
+                # reaches far past the ±48 site ring. Give this position the widest
+                # force-load the 256-chunk cap allows (16×16 chunks) for the retry.
+                ctl command "forceload remove all" >/dev/null 2>&1 || true
+                WIDE=$(ctl command "forceload add $((x - 120)) $((z - 120)) $((x + 120)) $((z + 120))" | chat || true)
+                echo "  widened force-load around $x,$z: $WIDE" >&2
+                widened=1
+                ctl wait-ready 240 >/dev/null 2>&1 || true
+                ctl wait 100 >/dev/null
                 ;;
-            *) break ;;
+            *)
+                if [ "$widened" = 1 ]; then
+                    ctl command "forceload remove $((x - 120)) $((z - 120)) $((x + 120)) $((z + 120))" >/dev/null 2>&1 || true
+                    # The widened square overlapped the site ring, so that remove
+                    # already dropped part of it. Re-adding the site ring on the
+                    # remainder exceeds the 256-chunk cap and is refused silently:
+                    # measured, the ring shrank with every widened placement, and a
+                    # later box scan then read unloaded chunks as air (leg R's head
+                    # box read 75 planks in one run and 0 in the next with the same
+                    # piece counts). Clear what is left of the site ring first.
+                    ctl command "forceload remove $((SITE_X - 120)) $((SITE_Z - 120)) $((SITE_X + 120)) $((SITE_Z + 120))" >/dev/null 2>&1 || true
+                    ctl command "forceload add $((SITE_X - 120)) $((SITE_Z - 120)) $((SITE_X + 120)) $((SITE_Z + 120))" >/dev/null 2>&1 || true
+                fi
+                break ;;
         esac
     done
     printf '%s' "$reply"
@@ -575,6 +605,15 @@ echo "after at the ice site: packed_ice=$ICE_AFTER oak_planks=$ICE_PLANKS"
 [ "$ICE_PLANKS" = 0 ] || fail "the ice variant wrote $ICE_PLANKS oak planks: the oak palette leaked"
 
 say "E: the stair piece climbs a branch four blocks and its rails rise with it"
+# The pin checks every chunk of a start's box before /place structure and reads a
+# scanned box only where its chunks are loaded; a mineshaft's box reaches ~10 chunks
+# from its start, past the ±48 ring. Widen the site's force-load to the 256-chunk cap
+# (16×16 chunks) for the rest of the run; the ice site's ring is no longer needed.
+ctl command "forceload remove $((ICE_X - 48)) $((ICE_Z - 48)) $((ICE_X + 48)) $((ICE_Z + 48))" >/dev/null 2>&1 || true
+WIDE_SITE=$(ctl command "forceload add $((SITE_X - 120)) $((SITE_Z - 120)) $((SITE_X + 120)) $((SITE_Z + 120))" | chat || true)
+echo "site force-load widened: $WIDE_SITE"
+ctl wait-ready 240 >/dev/null 2>&1 || true
+ctl wait 60 >/dev/null
 go_to_site "$SITE_X" "$SITE_Z"
 STAIR_POS=""
 for cx in 61 62 63 64 65 66 67; do
@@ -2011,6 +2050,61 @@ for rlabel in "${ROOM_CHUNKS[@]}"; do
 done
 [ -n "$FURNACE_CELL" ] || fail "no workstation-room furnace holding coal was read back in a brick-floor column"
 [ -n "$BARREL_CELL" ] || fail "no workstation-room loot barrel was read back in the furnace's brick-floor column"
+
+# ---- the loot inside the container payloads (evidence-only, 0.2.18) ----
+# The barrel carries a LootTable, not items: a read before a player opens it
+# lists empty slots; opening it unpacks the table (the pin's
+# `RandomizableContainer.unpackLootTable`), and the same read then lists what
+# the abandoned-mineshaft table generated. One shared writer
+# (`pieces::loot_container_payload`) feeds this barrel, the zombie room's
+# barrel, the dungeon's chests and the chest minecart, so this is the family's
+# in-game proof. SELFTEST=18 demands an impossible count: the inverted leg
+# must fail here.
+LOOT_MIN=1
+[ "$SELFTEST" = 18 ] && LOOT_MIN=100000
+LOOT_IDS=" activator_rail beetroot_seeds book bread coal detector_rail diamond enchanted_golden_apple glow_berries gold_ingot golden_apple iron_ingot iron_pickaxe lapis_lazuli melon_seeds music_disc_bounce name_tag powered_rail pumpkin_seeds rail redstone torch "
+container_items() { # x y z -> one "id count" line per non-empty slot
+    ctl container "$1" "$2" "$3" 2>/dev/null \
+        | jq -r '[.slots[]? | select(. != null)] | .[] | "\(.item) \(.count)"' 2>/dev/null || true
+}
+read -r LBX LBY LBZ <<<"$BARREL_CELL"
+BEFORE_ITEMS=$(container_items "$LBX" "$LBY" "$LBZ" | grep -c . || true)
+echo "  room loot barrel $LBX $LBY $LBZ before opening: $BEFORE_ITEMS item(s)"
+[ "$BEFORE_ITEMS" -eq 0 ] \
+    || fail "the room's loot barrel held $BEFORE_ITEMS item(s) before it was ever opened (the payload should be a table, not items)"
+OPEN_CELL=""
+for off in "1 0" "-1 0" "0 1" "0 -1"; do
+    read -r OX OZ <<<"$off"
+    NX=$((LBX + OX)); NY=$LBY; NZ=$((LBZ + OZ))
+    NST=$(block_at "$NX" "$NY" "$NZ")
+    case "$NST" in
+        minecraft:air|minecraft:cave_air) OPEN_CELL="$NX $NY $NZ"; break ;;
+    esac
+done
+[ -n "$OPEN_CELL" ] || fail "no air cell beside the room's loot barrel $BARREL_CELL to open it from"
+read -r OX OY OZ <<<"$OPEN_CELL"
+ctl tp "$((OX)).5 $OY $((OZ)).5" >/dev/null
+ctl wait 2 >/dev/null
+ctl look-at block "$LBX" "$LBY" "$LBZ" >/dev/null
+INTERACT_REPLY=$(ctl interact "$LBX" "$LBY" "$LBZ" 2>&1 || true)
+echo "  ctl interact $LBX $LBY $LBZ from $OPEN_CELL -> $INTERACT_REPLY"
+ctl wait 5 >/dev/null
+ITEMS=$(container_items "$LBX" "$LBY" "$LBZ")
+ITEM_N=$(printf '%s\n' "$ITEMS" | grep -c . || true)
+echo "  room loot barrel opened: ctl container -> $(printf '%s' "$ITEMS" | tr '\n' '|')"
+ctl close >/dev/null 2>&1 || true
+BAD_LOOT=""
+while read -r LID _LCNT; do
+    [ -n "$LID" ] || continue
+    case "$LOOT_IDS" in
+        *" ${LID#minecraft:} "*) ;;
+        *) BAD_LOOT="$BAD_LOOT $LID" ;;
+    esac
+done <<<"$ITEMS"
+[ -z "$BAD_LOOT" ] || fail "the opened barrel produced item(s) the abandoned-mineshaft table cannot: $BAD_LOOT"
+echo "  room loot barrel: items=$ITEM_N (need >= $LOOT_MIN), SELFTEST=$SELFTEST"
+[ "$ITEM_N" -ge "$LOOT_MIN" ] \
+    || fail "the opened room barrel generated $ITEM_N item(s), not $LOOT_MIN (SELFTEST=$SELFTEST)"
 echo "  minecarts+furnace: readout=$CART_READOUT, cart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), furnace coal=$COAL_N at $FURNACE_CELL (chunk $FURNACE_CHUNK), barrel at $BARREL_CELL, SELFTEST=$SELFTEST"
 
 say "Q: branch wall torches off support stations, facing the centre line"
@@ -2421,4 +2515,4 @@ echo "      ice palette, biome $BIOME_HIT, probe $EXPECTED_PIECES pieces, unknow
 echo "      branch run $BEST_RUN_N segments at y=$BEST_RUN_Y (chunk $BEST_RUN_CHUNK) scanned in game;"
 echo "      turn $TURN_IN exits $TURN_EXIT at chunk $TURN_CHUNK, corner rail $CURVED_X $CURVED_Y"
 echo "      $CURVED_Z shape=$TURN_SHAPE, post-turn cell $POST_X $POST_Y $POST_Z read back;"
-echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back; branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back; both-sides straddle at chunk $STRADDLE_CHUNK (corridor facing $STRADDLE_CORRIDOR_FACING, $STRADDLE_HEAD_DESC, cell $STRADDLE_CELL, found $STRADDLE_FOUND_N) read back; configured rate smallShaftSpawnRate=1 (chunk $CONFIG_CHUNK, branch $CONFIG_BRANCH_N, cell $CONFIG_CELL) read back"
+echo "      intersection facing $INTERSECTION_FACING at chunk $INTERSECTION_CHUNK, side cell $S_CELL_X $S_CELL_Y $S_CELL_Z read back; intersection5 facing $INTERSECTION5_FACING at chunk $INTERSECTION5_CHUNK, ladder cell $I5_CELL_X $I5_CELL_Y $I5_CELL_Z and upper cell $U_CELL_X $U_CELL_Y $U_CELL_Z read back; ore deposit $ORE_TYPE_FOUND at chunk $ORE_CHUNK cell $ORE_CELL and zombie-room spawner at chunk $ZOMBIE_CHUNK cell $ZOMBIE_CELL read back; side-room dungeon spawner at chunk $DUNGEON_CHUNK cell $DUNGEON_CELL read back; surface tunnel facing $TUNNEL_FACING at chunk $TUNNEL_CHUNK, floor cell $TUNNEL_CELL read back; minecart $CART_KIND at $CART_CELL (chunk $CART_CHUNK), room furnace coal=$COAL_N at $FURNACE_CELL and barrel $BARREL_CELL read back (its loot: $ITEM_N item(s) after opening, every id from the abandoned-mineshaft table); branch wall torch $TORCH_STATE at $TORCH_CELL (chunk $TORCH_CHUNK, readout torches $TORCH_READOUT) read back; both-sides straddle at chunk $STRADDLE_CHUNK (corridor facing $STRADDLE_CORRIDOR_FACING, $STRADDLE_HEAD_DESC, cell $STRADDLE_CELL, found $STRADDLE_FOUND_N) read back; configured rate smallShaftSpawnRate=1 (chunk $CONFIG_CHUNK, branch $CONFIG_BRANCH_N, cell $CONFIG_CELL) read back"

@@ -2,7 +2,7 @@
 
 A port of **YUNG's Better Mineshafts 1.21.1-NeoForge-5.1.1** (mod id `bettermineshafts`, author
 **YUNGNICKYOUNG**, **LGPL-3.0-only**) to Minecraft Java **26.3** on Horizon's SDK
-`0b14f8acfd97fa2c750e42795249dcc981178ca4` (package format 6, `api = "0.2"`).
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (package format 6, `api = "0.2"`).
 
 ## What this package is
 
@@ -32,7 +32,7 @@ The jar's worldgen data **and** the structure type it needs, in one native packa
 
 ## What it does not do yet — read this before installing
 
-- **Proven in a real level, at the SDK pin** (`launcher@0.2.78`): `/place structure` writes the
+- **Proven in a real level, at the SDK pin** (`launcher@0.2.110`): `/place structure` writes the
   entrance's ladder, the corridor's rails, the doorway's stone bricks and the walls' planks; a stair
   climbs a branch four blocks with an ascending rail (read back in the passage); the ice variant
   builds from its own `packed_ice` palette; the located start's column answers `execute if biome`
@@ -53,7 +53,7 @@ rail lines, workstation-room furnaces with coal and a loot barrel).
 ## Layout
 
 ```
-horizon-mod.toml    the manifest (id, version 0.2.14, api 0.2, [native] pins)
+horizon-mod.toml    the manifest (id, version 0.2.18, api 0.2, [native] pins)
 Cargo.toml          the crate (depends on the fetched SDK's horizon-mod-api)
 src/lib.rs          the one #[mod_api::horizon_mod] impl Hooks
 src/runtime.rs      the pure layout logic and its tests (no mod_api type)

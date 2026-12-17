@@ -3592,3 +3592,188 @@ behaviour slice left in this port: the remaining recorded deviations (every-z le
 against upstream's anchor-only legs, the missing chain-up at lava legs, the
 overwrite-where-visible braces) are fidelity polish to take only when a pin or a reviewer
 asks for exact leg geometry.
+
+## Slice 21 — pin recut to 7ec3f5b; both standing axes re-gated (0.2.18), 2026-12-16
+
+**Taken from this file's tail `## Next slice`** (quoted verbatim): *"No unbuilt piece family remains, and both standing blocked gaps were re-measured at 11cd443 this slice. Per the notes' standing order, **re-check both axes at every new pin before other work**: if a pin lands a biome read or configured-feature placement on `PieceContext`, the biome decorations are the next family (per-biome parsed assertion in game: placed mineshaft decoration blocks per biome exact against a different-biome control); if a pin lands a vanilla-structure disable surface (a `horizon:disables`-style key the game consumes, or a start veto), suppression follows (vanilla mineshaft absent, parsed, with the config key off as the counterfactual). Until then there is no honest behaviour slice left in this port: the remaining recorded deviations (every-z leg lines against upstream's anchor-only legs, the missing chain-up at lava legs, the overwrite-where-visible braces) are fidelity polish to take only when a pin or a reviewer asks for exact leg geometry."*
+
+That row is pin-gated, so it was re-gated short at the campaign pin below: **both parts stay blocked**, and no other workable Gaps/coverage row is expressible (the palette-lookup gap is still `__private`, the deviations are deferred by that same standing order, the rest are outside the package). This slice is therefore the audit-close **with the mandatory recut** (the manifest named the retired pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`). Version **0.2.17 → 0.2.18** (one bump for the recut; verified unused on registry main). Pin: Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. `content`/`deep`, LGPL-3.0-only rank 1. Evidence: `ports/_shared/evidence/bettermineshafts-topup/` and the hosted run mirrors under `ports/_shared/evidence/github-actions-probes/bettermineshafts/`.
+
+### Gate (first, before any edit)
+
+| Gate | Result |
+|---|---|
+| licence | `bettermineshafts: LGPL-3.0-only  status=ported -> dispatchable`, exit 0 (rank 1, copyleft, publishable) |
+| dispatch | `licence -> LGPL-3.0-only: ok`; `registry -> OURS on main (status=ported): publish an Update, never an Add`, exit 0 |
+| manifest at gate | version **0.2.17**, `[native] horizon = 11cd4438…` (**retired**), mixins `e59da909…` → **recut required** |
+| delivered package at gate | `bettermineshafts.hmod` **124,935 B**, SHA-256 `91b4a2f80edd7b4e7ff3dedf9c1231f5eac6c859e2d960ec9845f2428746b818` (matches slice 20 and main's 0.2.17 record) |
+| merge state | no open PR for the id (`gh pr list --repo horizon-rust/horizon-mods --state open --search "bettermineshafts in:title"` → `[]`); main entry head **0.2.17** sha `91b4a2f8…` (via `gh api .../contents/mods/bettermineshafts.toml`); merged #2117 (0.2.17, 2026-12-14T05:08:28Z) and #1928 (0.2.16) → **0.2.18 unused**, Update route |
+| author repo | `source = "https://github.com/AdLf0208/yungs_better_mineshafts"`; `gh repo view` → PUBLIC, default branch `main` → **Tier G available**, not skipped |
+| resume-check | `gh run list --repo AdLf0208/yungs_better_mineshafts` → `[]` (no hosted run before this slice), branches → `main` only, no `var/migration/slice-bettermineshafts-topup.md` existed → nothing to adopt, started fresh |
+
+### Pin re-gates at 7ec3f5b (per part, with citations)
+
+**Biome decorations: `blocked(no-biome-or-feature-placement)` — stands at 7ec3f5b.**
+
+- `PieceContext` (`ports/_shared/pins/horizon-7ec3f5b/crates/horizon-mod-vocab/src/world/structure_type.rs:286-330`) still exposes exactly `metadata`, `chunk`, `chunk_box`, `random`, `state`, `state_with`, `is_air`, `block`, `set_block`, `height`, `solid_render`, `entity`, `block_entity` — no biome read, no configured-feature placement.
+- `GenerationContext::noise_biome` / `column_has_valid_biome` (`structure_type.rs:273-277`) are start-find only; `BiomeId` is opaque (`:231-241`, "Do not persist it or perform arithmetic on it").
+- The pin's newly present feature surface (`Registrar::register_feature_type` + `FeatureType`/`FeaturesRegistrar`, `world/feature_type.rs:1-13`) registers a mod's own feature **kind**, placed by data-pack placed features through the biome decoration steps (`:1-13`) — it cannot be invoked from a structure piece, and its `FeatureContext::biome` is *"Not yet backed: always None"* (`:118-125`).
+
+**Vanilla suppression: `blocked(no-disable-vanilla-structure-hook)` — stands at 7ec3f5b.**
+
+- No `horizon:disables` consumer: `grep -rn "horizon:disables" --include=*.rs crates/` → 0 hits; `docs/modpacks.md:765` still records that nothing writes it.
+- The structure-named hooks at the pin are only `structure_grow` (listen-only, `hooks/structure_grow.rs:1-40`) and `structure_block_size_limit` (the `SetStructureBlock` packet's offset/size bound, `hooks/structure_block_size_limit.rs:1-30`) — neither can veto a vanilla structure start. The config key stays parsed and read out, threaded to nothing (slice 18).
+
+**Palette lookup (the other API-shaped gap) still blocked:** `block_key` is still in `mod __private` at 7ec3f5b (`crates/horizon-mod-vocab/src/exports/registry_keys.rs:3-22`), so a data pack naming a new palette block is still out of reach.
+
+### Recut (the only landed change)
+
+`ports/tools/repin-port.sh bettermineshafts --bump patch --apply`: `horizon-mod.toml` `[native] horizon` `11cd443…` → `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, version `0.2.17` → `0.2.18`; mixins unchanged (`e59da909…`); `.horizon/sdk` staged from `ports/_shared/sdk/7ec3f5b` (build pin + api crates + `sdk.json`/`surface.json`). No pin-breakage in the build/check/fits.
+
+### Harness fixes (tools/, never packaged)
+
+- `tools/check.sh`: `cargo horizon-mod fits --build 11cd443` → `--build 7ec3f5b` (the pin identity moved).
+- `tools/e2e.sh` `place()`: on `That position is not loaded` it now widens the force-load ring to the 16×16 (256-chunk cap) square around the position, then restores the wide site ring. Root cause measured: `/place structure` checks **every chunk of the start's bounding box** (`game/administration/commands/place.rs:136-146,279-282`), and a mineshaft start box reaches ~10 chunks from its start while the old ±48 ring covers 7.
+- `tools/e2e.sh` leg E: widens the site ring once to the same 16×16 cap (the ice site's ring is removed first; the per-dimension cap is 256, `horizon-gameplay/src/commands/forceload.rs:113-115`). Without it leg K scanned a box at chunk 59 and read it as 0 planks (unloaded chunks read as air), not a mod defect.
+
+### Verification (hosted, Tier G primary)
+
+ROUTE_DECISION `backend=github kind=full` (Circle token suspended: `probe /me failed`; GH core 99%). Run **49772335784** conclusion **success**, branch `test/github-actions-bettermineshafts` at `711024afbe7c9328b528baaf851687ba7e7f6882`, released launcher 0.2.110. Mirrored: `ports/_shared/evidence/github-actions-probes/bettermineshafts/run-49772335784/`.
+
+| Check | Evidence |
+|---|---|
+| fmt | `fmt.log` `EXIT:0` |
+| unit (`cargo test`) | `unit.log`: `running 71 tests` · `test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s` · `EXIT:0` — baseline 71 intact |
+| clippy `-D warnings` | `clippy.log`: `Finished dev profile` · `EXIT:0` |
+| native build | `native-build.log`: `native-7ec3f5b-dfe66bfa9f5e built and selected for its instance.` · `EXIT:0` |
+| Nightly/prepare | `prepare.log`: `nightly-2026-12-13-7ec3f5b is prepared.` · `EXIT:0` |
+| e2e default (legs A–T) | `e2e-human.log`: **PASS** + `E2E EXIT:0` |
+| e2e `SELFTEST=1` (inverted) | `e2e-selftest.log`: `FAIL: no 1000-cell brick level was written by the placed room: {"y":-23,"n":184,"cell":[979,-23,1025]}` + `E2E EXIT:1`; workflow verdict `✓ Inverted SELFTEST leg (must fail…)` |
+| screenshots | none: the harness captures no frames (headless parsed block-state assertions are the evidence; no visual claim) |
+
+Leg lines of the PASS run (parsed values, `verdict.txt`): `both-sides segments: found=1 … box 975 4 905 983 11 928`; `branch run: best=8 segments at one band … chunk 61,61 y=4 facing west`; `branch torches: readout=3, torch minecraft:wall_torch[facing=south] at 992 6 933`; `brick floor: y=-23 cells=168 (need >= 30)`; `configured-rate branches: branch=52 … chunk 61,63`; `dungeons: dungeons=1`; `end pieces: ore_deposits=8 … zombie_rooms=1`; `intersection5s: found=1 … chunk 62,61`; `intersections: found=3 … chunk 61,63`; `minecarts+furnace: readout=287, cart minecraft:chest_minecart at 979 5 930, furnace coal=32 at 1020 25 1037, barrel at 1039 31 1011`; `room decorations: iron_bars=6, crafting_table=1`; `tunnels: tunnels=1`; `turn junctions: found=3 … chunk 61,61`; `variant-1 wedges: onlegs=96 … legs [1024, 1030] at y -53, above-floor beam row=0`; `variant-2 braces: iceCells=164 … legs [1025, 1029] at y -53, chunk 64,64`.
+
+Failed precursors (harness only, kept honestly): run **49766881639** failed at leg E `FAIL: the start's chunks never loaded: That position is not loaded` (no ring widening); run **49769875980** passed leg E after the widening but failed at leg K `FAIL: the intersection box holds only 0 oak_planks` (chunk 59 outside the 7×7 ring). Both fixed by the wide site ring above; no mod source changed in either.
+
+### Package (bumped)
+
+`cargo horizon-mod build` ×2, `cmp` identical → `bettermineshafts.hmod` **124,971 B**, SHA-256 `84b088b0cd84e581aa173ee4a5a6cd4bc150814292c048e1ca675529805f4348`, **42 entries**, version **0.2.18** inside, `[native] horizon = 7ec3f5b…`; deployed at the port root. `cargo horizon-mod check bettermineshafts.hmod` exit 0; `cargo horizon-mod fits --build 7ec3f5b bettermineshafts.hmod` → `7ec3f5b  made for` exit 0. `python3 ports/tools/verify-sdk-package.py bettermineshafts` → **1/1** (124,971 B / `84b088b0…`, runtime byte-identical, package matches the tree, R9 clean, 42 entries no lock, skills PASS).
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| biome decorations | blocked — `blocked(no-biome-or-feature-placement)` (re-measured at 7ec3f5b: `PieceContext` has no biome/feature method; the new `FeatureType` surface places through data-pack biome steps, not pieces; `FeatureContext::biome` not backed) |
+| vanilla mineshaft suppression | blocked — `blocked(no-disable-vanilla-structure-hook)` (re-measured at 7ec3f5b: 0 `horizon:disables` consumers, no start veto among the structure hooks; config key recorded-not-threaded) |
+| pin identity / package | tested — re-cut at 7ec3f5b, package checked and fits, hosted ladder + e2e green (above) |
+
+Skills: superpowers/using-superpowers,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/none (no Rust change — manifest and shell harness only)
+
+### Changelog — 0.2.18
+
+- **Changed:** re-cut at the campaign pin Horizon 7ec3f5b46c2cd06bff377e8080bffef3e7edff19 (mixins e59da9094f0c2fdda6c627fe9eff22dec6a906f0, launcher 0.2.110): the package's native identity names the current pin; no behaviour changed and every carried family re-proved hosted at it.
+- **Re-gated:** biome decorations stay blocked(no-biome-or-feature-placement) and vanilla mineshaft suppression stays blocked(no-disable-vanilla-structure-hook) at 7ec3f5b, with citations in the slice section.
+
+## Next slice
+
+Family: **blocked-symbol re-verification at the next pin** (the same standing order). Exact gap lines: biome decorations `blocked(no-biome-or-feature-placement)` (needs a biome read or configured-feature placement on `PieceContext`, `world/structure_type.rs:286-330`) and vanilla suppression `blocked(no-disable-vanilla-structure-hook)` (needs a consumed `horizon:disables` key or a structure-start veto). Tier fit: `content`/`deep`; a gate plus wiring only if one of those symbols lands at the next pin. In-game assertion once it lands: for biome decorations place `bettermineshafts:mineshaft_oak` at a plains site and at a snowy-plains site, scan each start box with `ctl blocks` and assert the decoration block set per biome differs exactly (e.g. `minecraft:snow` only in the snowy one) with the other biome as the control; for suppression, with `disableVanillaMineshafts=true`, `/locate structure minecraft:mineshaft` near a bettermineshafts start answers not-found and the same world with the key off finds one, both parsed. Until then this port has no honest behaviour slice left.
+
+## Slice 22 — the container loot payloads proved in game (evidence-only, 0.2.18), 2026-12-17
+
+**Taken from** the brief's scoped goal, which is the parity rule's loot row rather than this file's
+tail proposal: the tail `## Next slice` (quoted in slice 21) offered only blocked-symbol
+re-verification, but the coverage table still carried one unproven payload family — no leg had ever
+opened a container this package feeds. This slice proves it in a hosted game and keeps the package
+byte-identical.
+
+### Gate (first, before any edit; `ports/_shared/evidence/bettermineshafts-topup/gate.log`)
+
+| Gate | Result |
+|---|---|
+| licence | `bettermineshafts: LGPL-3.0-only  status=ported -> dispatchable`, `LICENCE EXIT:0` (rank 1, copyleft, publishable under the same licence with source) |
+| dispatch | `licence -> LGPL-3.0-only: ok`; `registry -> OURS on main (status=ported): publish an Update, never an Add`, `DISPATCH EXIT:0` |
+| manifest re-measured | version **0.2.18**, `[native] horizon = 7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, mixins `e59da909…`, api 0.2, game 26.3 |
+| delivered package | `bettermineshafts.hmod` **124,971 B**, sha256 `84b088b0cd84e581aa173ee4a5a6cd4bc150814292c048e1ca675529805f4348` |
+| merge state | no open PR for the id (`gh pr list --search "bettermineshafts in:title"` → `[]`); main entry head **0.2.18** (sha `84b088b0…`, published 2026-12-16) above 0.2.17; **#2536 merged 2026-12-16T11:40:52Z**; next patch 0.2.19 unused — not taken: this slice changes no package byte |
+
+### Pin re-gate at 7ec3f5b (short)
+
+- **Biome decorations stay `blocked(no-biome-or-feature-placement)`:** `PieceContext` has 13
+  methods and no biome read or configured-feature placement
+  (`ports/_shared/pins/horizon-7ec3f5b/.../world/structure_type.rs:286-330`);
+  `GenerationContext::noise_biome`/`column_has_valid_biome` are start-find only (`:274,:277`).
+- **Vanilla suppression stays `blocked(no-disable-vanilla-structure-hook)`:** `grep -rn
+  "horizon:disables" --include=*.rs ports/_shared/pins/horizon-7ec3f5b/crates/` → 0 hits.
+- **Forward read (pin-watch, not adopted):** upstream moved to `4e51d283a1e0`; its
+  `structure_type.rs` still exposes the same 13 `PieceContext` methods, so the axes stay blocked. A
+  repin is a campaign ruling and is not taken by a slice; a repin audit is due.
+
+### What changed (harness only, `tools/e2e.sh`; never packaged)
+
+- **Leg P's loot sub-leg (the slice's product change):** after the room's loot barrel is found, it is
+  read before opening (must be 0 items: a payload is a `LootTable`, not items), the player is
+  teleported to an air neighbour, looks at the barrel and `ctl interact`s it, waits, and `ctl
+  container` must list >= 1 item whose every id is in the abandoned-mineshaft table's own
+  vocabulary; then `ctl close` and a **plain barrel control** placed in the air cell above must read
+  0 items. `SELFTEST=18` sets `LOOT_MIN=100000` so the inverted leg must fail on the count.
+- The id vocabulary is read from the prepared resources' table file
+  (`$RES/data/minecraft/loot_table/chests/abandoned_mineshaft.json`) when present, plus
+  `enchanted_book` when the table carries `enchant_randomly` (it enchants the table's `book` entry);
+  the hand list is the fallback.
+- **Harness fixes the slice's hosted runs forced** (each is a readback reliability fix, no mod
+  source touched):
+  - `place()`: after a widened placement it now removes what is left of the site force-load ring
+    before re-adding it. The old code removed the widened square (which overlapped the ring) and then
+    re-added the ring on the remainder, which the 256-chunk cap silently refused, so the ring shrank
+    with every widened placement.
+  - `resync()`: waits on the client's own `ctl state` readout (`pending_chunks == 0` and
+    `terrain_loading == false`, bounded) instead of fixed 40-tick sleeps.
+  - Legs J and R re-read their scanned box after a fresh `resync()` when it reads empty.
+
+### Hosted proof (Tier G primary)
+
+`ROUTE_DECISION backend=github kind=full` (`ports/_shared/evidence/bettermineshafts-topup/route-dryrun.log`:
+pipeline order GitHub → Cloudflare → CircleCI, GH core 95%; no other backend was tried). Run
+**49933799152 success**, branch `test/github-actions-bettermineshafts` head
+`b4692079e401b24174cfc10aca8b89806f086ddb`, 2026-12-16T23:40:05Z → 2026-12-17T00:50:05Z. Mirrored at
+`ports/_shared/evidence/github-actions-probes/bettermineshafts/run-49933799152/`.
+
+| Check | Evidence |
+|---|---|
+| fmt | `fmt.log` `EXIT:0` |
+| unit (`cargo test`) | `unit.log`: `test result: ok. 71 passed; 0 failed` `EXIT:0` |
+| clippy `-D warnings` | `clippy.log`: `Finished dev profile` `EXIT:0` |
+| native build | `native-build.log`: `native-7ec3f5b-dfe66bfa9f5e built and selected for its instance.` |
+| e2e default | `e2e-human.log`: `PASS: bettermineshafts — bettermineshafts:mineshaft_oak generates entrance/corridor/stair/room in a real level` + `E2E EXIT:0` |
+| loot leg (default) | `room loot barrel 1039 31 1011 before opening: 0 item(s)`; opened -> 17 items (rail/melon_seeds/torch/diamond/bread...); `plain barrel control at 1039 32 1011: 0 item(s)`; `room loot barrel: items=17 (need >= 1), SELFTEST=0` |
+| e2e `SELFTEST=18` (inverted) | `e2e-selftest.log`: `room loot barrel: items=15 (need >= 100000), SELFTEST=18` + `FAIL: the opened room barrel generated 15 item(s), not 100000 (SELFTEST=18)` + `E2E EXIT:1`; workflow `✓ Inverted SELFTEST leg (must fail...)` |
+| `check-e2e-logs.py --strict` | `logs=46 ok=46 missing-exit=0 bad-exit=0` |
+
+Failed precursors, kept honestly (each was a harness readback race, not a mod-source change; the
+same leg passed in another run): **49888849244** leg R head box read 0 (75 in the standing proof
+49772335784) · **49908712510** leg J turn box read 0 (1 in the runs before and after) ·
+**49912489169** leg P loot id list missed `minecraft:enchanted_book` (the table's
+`enchant_randomly` can make it from `book`) · **49923226045** leg K intersection box read 0.
+
+### Package
+
+Unchanged: `bettermineshafts.hmod` **124,971 B** sha256
+`84b088b0cd84e581aa173ee4a5a6cd4bc150814292c048e1ca675529805f4348`; `verify-sdk-package.py
+bettermineshafts` → **1/1** (fits, package ladder and skills gate ok). No version: evidence-only.
+
+### Coverage rows updated
+
+| Family | State |
+|---|---|
+| container loot payloads (workstation room barrel; the zombie room's barrel, the dungeon chests and the chest minecart share `pieces::loot_container_payload`) | tested — leg P: 0 items before opening, opened as a player would, >= 1 item after, every id in the table's own vocabulary, plain-barrel control 0; `SELFTEST=18` counterfactual FAIL (15 seen vs 100000 demanded) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/none (no Rust change)
+
+Visual: headless (tools/e2e.sh launches --offscreen but never calls ctl screenshot, so it cannot capture a frame), no frames, no visual claim
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full); single backend: no other backend tried
+
+### Changelog
+
+None: evidence-only. The package is byte-identical to the published 0.2.18; the deliverable is the
+in-game proof and the harness reliability fixes.
